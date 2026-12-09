@@ -53,6 +53,24 @@ to build a frame lookup; it does not decode every image before playback. The
 lookup is held in memory and rebuilt when the video is reopened. Images are
 decoded as needed. Opening time depends on the recording and storage.
 
+## Inference overlays
+
+When you open a video, the application also looks for its saved keypoint and
+segmentation inference results in the project. The newest successful result for
+each layer loads automatically in the background. You can start watching and
+labeling while the overlay files load.
+
+Use the **Keypoints** and **Segmentation** switches beneath the video to show or
+hide either layer. Overlays follow source frame numbers when playing, stepping,
+or seeking. Frames with no detections show the raw video. Hover over a switch to
+see which saved inference run is being displayed. Track labels in the overlays
+are separate from the **Animal** you select for annotation.
+
+If either result is missing, a message names the missing layer and asks you to
+run inference first. Close the labeling window, use **Run Inference** in the main
+application for the same recording, and reopen the video afterward. You can also
+continue labeling the raw video without inference results.
+
 ## Label a behavior
 
 1. Choose the **Animal** and **Behavior**. For a single animal, use **Animal 1**.
@@ -168,9 +186,9 @@ handoff, not a built-in upload or import feature.
   computers; do not assume independently generated `video_id` values will match.
 - Animal identities are assigned manually within each recording. They are not
   automatically linked to inference track IDs.
-- The workspace shows the source video. It does not display inference overlays,
-  train a behavior classifier, merge labels into inference CSVs, or import
-  external annotation exports.
+- The workspace shows the source video with optional saved inference overlays.
+  It does not train a behavior classifier, merge labels into inference CSVs, or
+  import external annotation exports.
 - Supported fast-indexing paths cover MP4/MOV, MKV/WebM, and AVI with supported
   codecs including H.264, HEVC, AV1, VP8/9, MJPEG, and FFV1. Unsupported or
   ambiguous frame layouts produce an error rather than guessed frame numbers.

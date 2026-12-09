@@ -504,8 +504,12 @@ The dialog blocks dataset/task mismatches before launch, and each worker checks
 the loaded model's Ultralytics task before prediction, review, inference, or
 training begins.
 
-Device selection prefers CUDA, then MPS, then CPU. CUDA uses automatic batch
-sizing in the UI; MPS requires a positive manual batch size.
+Device selection prefers CUDA, then MPS, then CPU. CUDA uses Ultralytics AutoBatch.
+On MPS, **Auto** tests increasing batch sizes on labeled training examples and
+passes the largest tested fit to Ultralytics. The target is 90% of Metal’s
+recommended working set, subject to any lower MPS allocator limit. The training
+log shows the budget and selected batch. Enter a positive batch size to skip
+the probe. Exact resume uses the batch saved in the checkpoint.
 
 From the **Keypoints** layer, use **Distillation** in the Dataset & Training
 panel to create an unlabeled image corpus from project videos and launch DINO
@@ -650,8 +654,9 @@ silently trimmed. Mark the start and end of your target behaviors; gaps remain
 **unlabeled** and are not automatically treated as negative training examples.
 Previously saved Other or Unscorable intervals remain available for review and editing.
 Animal names are assigned manually and do not
-establish a relationship with inference track IDs. This MVP displays the source
-video; model overlays and behavior prediction are not part of this workspace.
+establish a relationship with inference track IDs. Saved keypoint and segmentation
+inference can be displayed over the source video; behavior prediction is not part
+of this workspace.
 
 The behavior dropdown uses the project list, including when reopening an already
 annotated recording. Removed behaviors remain attached to their saved intervals;
@@ -666,6 +671,26 @@ modification time may create a new source. This is explicitly recorded as
 `sampled_sha256_stat_v1`, not a full-file checksum. Existing full-SHA-256 label
 files for the same path/name are verified and reused; that legacy verification
 can still require reading the file, but does not decode it.
+
+### Saved inference overlays
+
+Opening a video automatically finds the newest successful keypoint and segmentation
+outputs recorded in the project's inference run manifests. Each layer has a separate
+switch beneath the video. Hover over a switch to inspect its CSV, model, and run.
+The labels on the image identify inference tracks; they do not assign the manually
+selected annotation animal to a track.
+
+CSV frame lookups load in the background while the video remains available for
+labeling. The lookup stays in memory; only the current frame's detections are read
+for display. Both layers use source frame numbers, including the legacy segmentation
+`frame` column. Frames without detections show no overlay. Changing the viewed frame
+clears the previous overlays immediately.
+
+If either result is missing, the workspace names the missing layer and asks you to
+**Run Inference** for that video, then reopen it. You can continue labeling the raw
+video. Unreadable, changed, or incompatible inference files produce an inline message
+without preventing manual annotation. This feature displays saved results and does
+not run a model automatically.
 
 ### Behavior annotation files
 

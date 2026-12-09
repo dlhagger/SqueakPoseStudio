@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -63,8 +64,14 @@ from squeakpose.services.behavior_labels import (
     save_behavior_catalog,
     save_document,
 )
+from squeakpose.services.behavior_overlays import (
+    LAYERS,
+    discover_overlay_sources,
+    index_overlay_csv,
+)
 from squeakpose.services.behavior_video import BehaviorVideoReader, VideoIndex, open_frame_video
 from squeakpose.services.video_library import VIDEO_EXTENSIONS, list_project_videos
+from squeakpose.ui.behavior_overlays import draw_overlays
 from squeakpose.ui.behavior_setup import BehaviorDefinitionEditor
 
 
@@ -92,6 +99,46 @@ class VideoIndexJob(QThread):
             pass
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class OverlayLoadJob(QThread):
+    found = pyqtSignal(object)
+    loaded = pyqtSignal(str, object)
+    progress = pyqtSignal(str)
+    problem = pyqtSignal(str, str)
+
+    def __init__(self, root, path, frame_count, parent=None):
+        super().__init__(parent)
+        self.root, self.path, self.frame_count = root, path, frame_count
+
+    def run(self):
+        try:
+            sources = discover_overlay_sources(self.root, self.path)
+            if self.isInterruptionRequested():
+                return
+            self.found.emit(sources)
+            for layer, source in sources.items():
+                if self.isInterruptionRequested():
+                    return
+                if source is None:
+                    continue
+                try:
+                    index = index_overlay_csv(
+                        source.csv_path,
+                        layer,
+                        self.frame_count,
+                        canceled=self.isInterruptionRequested,
+                        progress=self.progress.emit,
+                    )
+                    if not self.isInterruptionRequested():
+                        self.loaded.emit(layer, index)
+                except InterruptedError:
+                    return
+                except Exception as exc:
+                    self.problem.emit(layer, str(exc))
+        except Exception as exc:
+            for layer in LAYERS:
+                self.problem.emit(layer, str(exc))
 
 
 class SourcePositionSpinBox(QDoubleSpinBox):
@@ -286,6 +333,11 @@ class BehaviorLabelerDialog(QDialog):
         self.reader = None
         self.job = None
         self.closing = False
+        self.overlay_generation = 0
+        self.overlay_jobs = set()
+        self.overlay_indices = {}
+        self.overlay_items = []
+        self.overlay_states = {}
         self.current = 0
         self.edit_id = None
         self.draft = False
@@ -393,6 +445,21 @@ class BehaviorLabelerDialog(QDialog):
         self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.view.setMinimumSize(350, 230)
         video_layout.addWidget(self.view, 1)
+        overlay_controls = QHBoxLayout()
+        overlay_controls.addWidget(QLabel("Inference overlays"))
+        self.overlay_checks = {}
+        for layer in LAYERS:
+            check = QCheckBox(layer.title())
+            check.setChecked(True)
+            check.setEnabled(False)
+            check.toggled.connect(self._draw_overlays)
+            self.overlay_checks[layer] = check
+            overlay_controls.addWidget(check)
+        overlay_controls.addStretch()
+        video_layout.addLayout(overlay_controls)
+        self.overlay_status = QLabel("Open a video to load its saved inference overlays.")
+        self.overlay_status.setWordWrap(True)
+        video_layout.addWidget(self.overlay_status)
         self.time_label = QLabel("00:00:00.000 · Frame 0")
         self.time_label.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.time_label.setStyleSheet("font-size: 16px;")
@@ -684,6 +751,7 @@ class BehaviorLabelerDialog(QDialog):
             return
         if self.reader:
             self.reader.close()
+        self._reset_overlays()
         self.reader, self.document, self.index = reader, document, index
         self.project_behaviors = project_behaviors
         self.current = current
@@ -720,10 +788,12 @@ class BehaviorLabelerDialog(QDialog):
             else ""
         )
         self.status.setText("Video ready. Intervals autosave when added or updated." + extra)
+        self._start_overlays()
 
     def _show_frame(self, rgb):
         height, width, _ = rgb.shape
         image = QImage(rgb.data, width, height, rgb.strides[0], QImage.Format.Format_RGB888).copy()
+        self.overlay_items = []
         self.scene.clear()
         self.scene.addPixmap(QPixmap.fromImage(image))
         self.scene.setSceneRect(0, 0, width, height)
@@ -747,6 +817,118 @@ class BehaviorLabelerDialog(QDialog):
         self.time_label.setText(timestamp(seconds) + suffix)
         self.timeline.current = self.current
         self.timeline.update()
+        self._draw_overlays()
+
+    def _reset_overlays(self):
+        self.overlay_generation += 1
+        for job in self.overlay_jobs:
+            job.requestInterruption()
+        self.overlay_indices.clear()
+        self.overlay_states.clear()
+        for check in self.overlay_checks.values():
+            check.setEnabled(False)
+            check.setToolTip("")
+
+    def _start_overlays(self):
+        if not self.index.pts:
+            self.overlay_status.setText(
+                "Overlays require source frame indexing. Reopen the video to load them."
+            )
+            return
+        generation = self.overlay_generation
+        self.overlay_states = {layer: "loading" for layer in LAYERS}
+        self.overlay_status.setText("Looking for saved inference results… You can start labeling.")
+        job = OverlayLoadJob(
+            self.project_root, self.index.source.source_path, len(self.index.pts), self
+        )
+        self.overlay_jobs.add(job)
+        job.found.connect(lambda sources: self._overlay_sources(generation, sources))
+        job.loaded.connect(lambda layer, index: self._overlay_loaded(generation, layer, index))
+        job.problem.connect(lambda layer, error: self._overlay_error(generation, layer, error))
+        job.progress.connect(lambda message: self._overlay_progress(generation, message))
+        job.finished.connect(lambda: self._overlay_finished(job))
+        job.start()
+
+    def _overlay_sources(self, generation, sources):
+        if generation != self.overlay_generation or self.closing:
+            return
+        for layer, source in sources.items():
+            if source is None:
+                self.overlay_states[layer] = "missing"
+            else:
+                self.overlay_checks[layer].setToolTip(
+                    f"Latest successful inference: {source.csv_path}\nModel: {source.model_path or 'not recorded'}\nRun: {source.run_id}"
+                )
+        self._overlay_progress(generation)
+
+    def _overlay_progress(self, generation, message=""):
+        if generation != self.overlay_generation or self.closing:
+            return
+        missing = [
+            layer.title() for layer, state in self.overlay_states.items() if state == "missing"
+        ]
+        errors = [
+            f"{layer.title()}: {state[6:]}"
+            for layer, state in self.overlay_states.items()
+            if state.startswith("error:")
+        ]
+        parts = []
+        if missing:
+            parts.append(
+                f"Missing {' and '.join(missing)} results. Run Inference for this video first, then reopen it to see those overlays. You can still label the raw video."
+            )
+        if errors:
+            parts.append("Could not load overlays. " + " ".join(errors))
+        if "loading" in self.overlay_states.values():
+            parts.append(message or "Loading available inference overlays…")
+        if not parts:
+            parts.append(
+                "Saved inference overlays loaded. Switch either layer off to view the raw video."
+            )
+        self.overlay_status.setText(" ".join(parts))
+        self.overlay_status.setStyleSheet("color: #ffcf66;" if missing or errors else "")
+
+    def _overlay_loaded(self, generation, layer, index):
+        if generation != self.overlay_generation or self.closing:
+            return
+        if not index.frames:
+            self.overlay_states[layer] = "missing"
+        else:
+            self.overlay_indices[layer] = index
+            self.overlay_states[layer] = "ready"
+            self.overlay_checks[layer].setEnabled(True)
+        self._overlay_progress(generation)
+        self._draw_overlays()
+
+    def _overlay_error(self, generation, layer, message):
+        if generation != self.overlay_generation or self.closing:
+            return
+        self.overlay_states[layer] = "error:" + message
+        self.overlay_indices.pop(layer, None)
+        self.overlay_checks[layer].setEnabled(False)
+        self._overlay_progress(generation)
+
+    def _overlay_finished(self, job):
+        self.overlay_jobs.discard(job)
+        job.deleteLater()
+        if self.closing and not self.overlay_jobs and not self.job:
+            self._finish_close()
+
+    def _draw_overlays(self, _checked=False):
+        for item in self.overlay_items:
+            self.scene.removeItem(item)
+        self.overlay_items = []
+        if not self.index or not self.index.pts:
+            return
+        for layer, index in list(self.overlay_indices.items()):
+            if not self.overlay_checks[layer].isChecked():
+                continue
+            try:
+                self.overlay_items.extend(
+                    draw_overlays(self.scene, index.overlays(self.current), layer)
+                )
+            except Exception as exc:
+                self._overlay_error(self.overlay_generation, layer, str(exc))
 
     def _editor_value(self, position):
         return position if self.index.pts else self.index.source.seconds(position)
@@ -1337,6 +1519,10 @@ class BehaviorLabelerDialog(QDialog):
         self._finish_close()
 
     def _finish_close(self):
+        if self.overlay_jobs:
+            self.closing = True
+            self._reset_overlays()
+            return
         self.position_timer.stop()
         if self.reader:
             self.reader.close()

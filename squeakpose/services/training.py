@@ -238,13 +238,6 @@ def build_training_run_plan(
                 "weights/last_resumable.pt checkpoint.",
             )
 
-    if not exact_resume and str(device).lower() == "mps" and int(batch) <= 0:
-        raise TrainingConfigError(
-            "mps_batch",
-            "Automatic batch sizing is unavailable on Apple MPS.\n"
-            "Set a positive batch size before starting training.",
-        )
-
     requested_task = str(selected_task or "auto").strip().lower()
     dataset_task = infer_training_task_from_yaml(dataset_yaml) if dataset_yaml else None
     if mode == "dino":

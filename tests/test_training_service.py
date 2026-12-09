@@ -179,7 +179,7 @@ class TrainingServiceTests(unittest.TestCase):
             self.assertEqual(plan.params["name"], "Baseline_masks_August_1")
             self.assertFalse(plan.params["exist_ok"])
 
-    def test_run_plan_reports_task_resume_and_mps_errors(self):
+    def test_run_plan_validates_task_and_resume_and_allows_mps_auto(self):
         with TemporaryDirectory() as tmp:
             dataset = Path(tmp, "dataset.yaml")
             dataset.write_text("task: pose\n", encoding="utf-8")
@@ -203,13 +203,12 @@ class TrainingServiceTests(unittest.TestCase):
                 )
             self.assertEqual(resume.exception.code, "resume_checkpoint")
 
-            with self.assertRaises(TrainingConfigError) as mps:
-                build_training_run_plan(
-                    source_mode="scratch",
-                    selected_task="pose",
-                    **{**common, "device": "mps", "batch": 0},
-                )
-            self.assertEqual(mps.exception.code, "mps_batch")
+            plan = build_training_run_plan(
+                source_mode="scratch",
+                selected_task="pose",
+                **{**common, "device": "mps", "batch": 0},
+            )
+            self.assertEqual(plan.params["batch"], -1)
 
     def test_training_run_name_sanitizes_worker_output_name(self):
         self.assertEqual(training_run_name("/tmp/My model.yaml"), "My_model")

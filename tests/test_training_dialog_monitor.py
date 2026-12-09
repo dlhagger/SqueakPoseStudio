@@ -61,6 +61,23 @@ class TrainingDialogMonitorTests(unittest.TestCase):
         )
         return parent, dialog
 
+    def test_mps_auto_is_editable_and_reports_the_selected_batch(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch("squeakpose.ui.training_dialog._auto_device", return_value="mps"),
+        ):
+            parent, dialog = self._make_dialog(tmp)
+            self.assertEqual(dialog.batch_spin.value(), 0)
+            self.assertTrue(dialog.batch_spin.isEnabled())
+            self.assertIn("90%", dialog.batch_hint.text())
+            dialog._handle_training_event(
+                {"event": "batch_sizing", "message": "Selected batch 12."}
+            )
+            self.assertEqual(dialog.phase_label.text(), "Sizing MPS training batch")
+            self.assertIn("Selected batch 12", dialog.log_view.toPlainText())
+            dialog.close()
+            parent.close()
+
     def test_stale_dataset_yaml_requires_confirmation_before_training(self):
         with TemporaryDirectory() as tmp:
             parent, dialog = self._make_dialog(tmp)

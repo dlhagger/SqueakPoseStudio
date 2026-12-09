@@ -15,6 +15,7 @@ from typing import Any, Callable, Optional
 from squeakpose.core import model_task_mismatch_message
 from squeakpose.project.layers import normalize_layer_id
 from squeakpose.services.training import FINALIZED_CHECKPOINT_RESUME_MESSAGE
+from squeakpose.workers.mps_autobatch import select_mps_batch
 from squeakpose.workers.protocol import (
     cancel_marker_path,
     read_config,
@@ -50,6 +51,11 @@ def _handle_cancel_signal(_signum, _frame):
 
 def _cancel_requested() -> bool:
     return _CANCEL_REQUESTED
+
+
+def _check_probe_cancel() -> None:
+    if _cancel_requested():
+        raise TrainingCanceled("Training canceled during MPS batch sizing.")
 
 
 def _stdout_event_writer(payload: dict[str, Any]) -> None:
@@ -462,9 +468,28 @@ def run_training_worker(
         )
         return 0
 
-    _emit_event(event_writer, {"event": "training", "message": "Training started"})
     run_state: dict[str, Any] = {}
     try:
+        if (
+            str(params.get("device", "")).split(":")[0].lower() == "mps"
+            and params.get("batch") in (-1, 0)
+            and not params.get("resume")
+        ):
+            _emit_event(
+                event_writer, {"event": "batch_sizing", "message": "Sizing MPS training batch…"}
+            )
+            batch = select_mps_batch(model, params, event_writer, _check_probe_cancel)
+            _check_probe_cancel()
+            params["batch"] = batch
+            _emit_event(
+                event_writer,
+                {
+                    "event": "batch_sizing",
+                    "selected_batch": batch,
+                    "message": f"MPS Auto selected {batch} images per training batch.",
+                },
+            )
+        _emit_event(event_writer, {"event": "training", "message": "Training started"})
         _register_training_callbacks(model, event_writer, run_state=run_state)
         with contextlib.redirect_stdout(sys.stderr):
             results = model.train(**params)

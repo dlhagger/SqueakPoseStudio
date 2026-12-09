@@ -23,6 +23,7 @@ from squeakpose.project.layers import (
     normalize_layer_id,
 )
 from squeakpose.services.video_library import (
+    VideoLibraryEntry,
     list_project_videos,
     playable_video_path,
     resolve_video_path,
@@ -248,12 +249,14 @@ def project_analysis_inputs(
     layer_id: str,
     *,
     newest_per_model: bool = False,
+    video_path: str | None = None,
 ) -> tuple[ProjectAnalysisInput, ...]:
     """Pair project videos with successful layer inference outputs.
 
     By default this retains the historical analysis behavior of returning only the
     newest output for each video. ``newest_per_model`` returns the newest output in
     every distinct model group, which is used by inference quality review.
+    ``video_path`` resolves a single opened recording, including browsed sources.
     """
     root = os.path.abspath(project_root)
     normalized_layer = normalize_layer_id(layer_id)
@@ -261,6 +264,17 @@ def project_analysis_inputs(
     videos = [
         entry for entry in list_project_videos(os.path.join(root, "videos")) if entry.target_exists
     ]
+    allow_filename_fallback = True
+    if video_path is not None:
+        resolved = resolve_video_path(video_path)
+        allow_filename_fallback = any(
+            _video_identity(entry.path) == _video_identity(resolved) for entry in videos
+        )
+        videos = [
+            VideoLibraryEntry(
+                os.path.basename(resolved), resolved, False, resolved, os.path.isfile(resolved)
+            )
+        ]
     runs_dir = os.path.join(root, "inference outputs", "runs")
     manifest_inputs: list[_ManifestAnalysisInput] = []
     try:
@@ -318,7 +332,7 @@ def project_analysis_inputs(
         matching = [
             item for item in manifest_inputs if _video_identity(item.video_path) == video_identity
         ]
-        if not matching:
+        if not matching and allow_filename_fallback:
             # Legacy manifests used absolute paths, so a moved project needs a
             # filename fallback. If the recorded source still exists, however,
             # this is a retargeted or unrelated same-name video and must not match.

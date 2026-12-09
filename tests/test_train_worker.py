@@ -26,6 +26,60 @@ class _TrainModel:
 
 
 class TrainWorkerTests(unittest.TestCase):
+    def test_mps_auto_passes_selected_integer_to_stock_trainer(self):
+        model = _TrainModel()
+        events = []
+        params = {"device": "mps", "batch": -1, "task": "pose"}
+        with patch.object(train_worker, "select_mps_batch", return_value=12) as probe:
+            status = run_training_worker(
+                {"model_cfg": "pose.pt", "params": params},
+                model_factory=lambda _: model,
+                event_writer=events.append,
+            )
+        self.assertEqual(status, 0)
+        probe.assert_called_once()
+        self.assertEqual(model.calls, [{**params, "batch": 12}])
+        self.assertEqual(params["batch"], -1)
+        self.assertEqual([e["selected_batch"] for e in events if "selected_batch" in e], [12])
+
+    def test_other_training_modes_bypass_mps_probe(self):
+        with patch.object(train_worker, "select_mps_batch") as probe:
+            for params in (
+                {"device": "mps", "batch": 4},
+                {"device": "mps", "resume": True},
+                {"device": "cuda", "batch": -1},
+                {"device": "cpu", "batch": 1},
+            ):
+                model = _TrainModel()
+                self.assertEqual(
+                    run_training_worker(
+                        {"model_cfg": "pose.pt", "params": params},
+                        model_factory=lambda _: model,
+                        event_writer=lambda _: None,
+                    ),
+                    0,
+                )
+                self.assertEqual(model.calls, [params])
+        probe.assert_not_called()
+
+    def test_probe_failure_or_cancel_stops_before_training(self):
+        def cancel(*_):
+            train_worker._request_cancel()
+            return 4
+
+        for effect in (RuntimeError("invalid keypoints"), cancel):
+            model = _TrainModel()
+            events = []
+            with patch.object(train_worker, "select_mps_batch", side_effect=effect):
+                status = run_training_worker(
+                    {"model_cfg": "pose.pt", "params": {"device": "mps", "batch": -1}},
+                    model_factory=lambda _: model,
+                    event_writer=events.append,
+                )
+            self.assertFalse(model.calls)
+            self.assertEqual(events[-1]["canceled"], effect is cancel)
+            self.assertEqual(status, 0 if effect is cancel else 1)
+
     def test_training_worker_emits_structured_ultralytics_progress_callbacks(self):
         class CallbackModel:
             def __init__(self):

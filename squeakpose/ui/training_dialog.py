@@ -620,10 +620,12 @@ class TrainDialog(QDialog):
             self.batch_spin.setEnabled(False)
             self.batch_hint.setText("CUDA detected → using automatic batch sizing.")
         elif self.device == "mps":
-            default = max(1, self.batch_spin.value() or 16)
-            self.batch_spin.setValue(default)
+            self.batch_spin.setValue(0)
             self.batch_spin.setEnabled(True)
-            self.batch_hint.setText("MPS detected → choose a manual batch size that fits memory.")
+            self.batch_hint.setText(
+                "Auto tests training batches up to 90% of Metal’s recommended memory. "
+                "Enter a batch size to skip the probe."
+            )
         else:
             default = self.batch_spin.value() or 16
             self.batch_spin.setValue(default)
@@ -1014,7 +1016,6 @@ class TrainDialog(QDialog):
                 "yaml_missing": "dataset.yaml missing",
                 "checkpoint_required": "Checkpoint required",
                 "resume_checkpoint": "Exact resume requires last.pt or last_resumable.pt",
-                "mps_batch": "Batch size required",
                 "task_mismatch": "Dataset Task Mismatch",
                 "run_name": "Run name required",
             }.get(exc.code, "Invalid training configuration")
@@ -1176,9 +1177,15 @@ class TrainDialog(QDialog):
         if event_type == "started":
             self._log(f"Training worker loaded config: {event.get('model_cfg', '')}")
             self._set_training_status("Loading", "running")
+        elif event_type == "batch_sizing":
+            self._log(str(event.get("message") or "Sizing MPS training batch…"))
+            if not self.train_cancel_requested:
+                self.phase_label.setText("Sizing MPS training batch")
+                self._set_training_status("Sizing batch", "running")
         elif event_type == "training":
             self._log(str(event.get("message") or "Training started"))
             if not self.train_cancel_requested:
+                self.phase_label.setText("Starting training")
                 self._set_training_status("Running", "running")
         elif event_type in {
             "training_setup",

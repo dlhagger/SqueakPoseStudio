@@ -201,7 +201,7 @@ class _FrameAccumulator:
         )
         if not valid:
             return
-        self.overlays.append(_overlay_from_inference_row(row, self.source.layer_id))
+        self.overlays.append(overlay_from_inference_row(row, self.source.layer_id))
         if subject_class and row.get("class_name") != subject_class:
             return
         self.valid_detection_rows += 1
@@ -553,7 +553,7 @@ def _layer_bbox(row: Mapping[str, str], layer_id: str) -> tuple[float, ...]:
     return tuple(value for value in values if value is not None)
 
 
-def _overlay_from_inference_row(
+def overlay_from_inference_row(
     row: Mapping[str, str],
     layer_id: str,
 ) -> InferenceReviewOverlay:

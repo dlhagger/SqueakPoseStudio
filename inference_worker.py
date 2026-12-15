@@ -227,6 +227,7 @@ def run_inference_worker(
             model_path=model_path,
             classes=classes,
             kp_names=kp_names,
+            class_keypoints=config.get("class_keypoints"),
             device=device,
             batch_size=batch_size,
             total_frames=total_frames,

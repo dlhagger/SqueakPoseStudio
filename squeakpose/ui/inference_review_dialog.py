@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
 from PyQt6.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QColor, QImage, QPixmap
@@ -71,10 +71,18 @@ class _InferenceReviewScanWorker(QObject):
     failed = pyqtSignal(str)
     progress = pyqtSignal(int, int, str)
 
-    def __init__(self, project_root: str, layer_id: str) -> None:
+    def __init__(
+        self,
+        project_root: str,
+        layer_id: str,
+        pose_keypoints: Sequence[str],
+        class_keypoints: Mapping[str, Sequence[str]],
+    ) -> None:
         super().__init__()
         self.project_root = project_root
         self.layer_id = layer_id
+        self.pose_keypoints = pose_keypoints
+        self.class_keypoints = class_keypoints
         self._cancel_requested = False
 
     def cancel(self) -> None:
@@ -86,6 +94,8 @@ class _InferenceReviewScanWorker(QObject):
             result = scan_project_inference_quality(
                 self.project_root,
                 layer_id=self.layer_id,
+                pose_keypoints=self.pose_keypoints,
+                class_keypoints=self.class_keypoints,
                 progress_callback=self.progress.emit,
                 cancel_requested=lambda: self._cancel_requested,
             )
@@ -105,6 +115,8 @@ class InferenceReviewDialog(QDialog):
         *,
         auto_scan: bool = True,
         preferred_model_paths: Mapping[str, str] | None = None,
+        pose_keypoints: Sequence[str] = (),
+        class_keypoints: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         super().__init__(parent)
         self.project_root = os.path.abspath(project_root)
@@ -116,6 +128,10 @@ class InferenceReviewDialog(QDialog):
         self._scan_worker: _InferenceReviewScanWorker | None = None
         self._close_after_scan = False
         self._preferred_model_paths = dict(preferred_model_paths or {})
+        self._pose_keypoints = tuple(pose_keypoints)
+        self._class_keypoints = {
+            name: tuple(points) for name, points in (class_keypoints or {}).items()
+        }
 
         self.setWindowTitle("Inference Quality Review — SqueakPose Studio")
         self.setMinimumSize(1080, 680)
@@ -331,7 +347,10 @@ class InferenceReviewDialog(QDialog):
         self.progress_bar.show()
         thread = QThread(self)
         worker = _InferenceReviewScanWorker(
-            self.project_root, str(self.layer_combo.currentData() or LAYER_KEYPOINTS)
+            self.project_root,
+            str(self.layer_combo.currentData() or LAYER_KEYPOINTS),
+            self._pose_keypoints,
+            self._class_keypoints,
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)

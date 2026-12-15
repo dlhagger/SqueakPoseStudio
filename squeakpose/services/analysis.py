@@ -12,7 +12,7 @@ import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from squeakpose.core import atomic_write_text
 from squeakpose.json_io import JsonFileError, read_json_file
@@ -22,6 +22,7 @@ from squeakpose.project.layers import (
     LAYER_SEGMENTATION,
     normalize_layer_id,
 )
+from squeakpose.services.pose_columns import class_keypoint_columns
 from squeakpose.services.video_library import (
     VideoLibraryEntry,
     list_project_videos,
@@ -731,7 +732,9 @@ def inspect_analysis_csv(path: str, *, row_limit: int = 1000) -> AnalysisCsvCont
     return AnalysisCsvContext(video_path, width or 1280, height or 720)
 
 
-def load_segmentation_preview(path: str, *, row_limit: int = 10_000) -> SegmentationPreview:
+def load_segmentation_preview(
+    path: str, *, row_limit: int = 10_000, subject_class: str = ""
+) -> SegmentationPreview:
     """Load polygons from the first frame containing a valid segmentation mask."""
 
     selected_frame: int | None = None
@@ -743,6 +746,8 @@ def load_segmentation_preview(path: str, *, row_limit: int = 10_000) -> Segmenta
             for index, row in enumerate(csv.DictReader(handle)):
                 if index >= max(0, int(row_limit)):
                     break
+                if subject_class and row.get("class_name") != subject_class:
+                    continue
                 try:
                     frame_index = int(float(row.get("frame") or row.get("frame_index") or 0))
                     raw_polygon = json.loads(str(row.get("mask_polygon") or ""))
@@ -811,11 +816,25 @@ def _finite_csv_float(row: Mapping[str, Any], *names: str) -> float:
     return math.nan
 
 
+def project_pose_csv_columns(
+    path: str, names: Sequence[str], class_keypoints: Mapping[str, Sequence[str]]
+) -> dict[str, dict[str, str]]:
+    if not path or not class_keypoints:
+        return {}
+    try:
+        with open(path, encoding="utf-8", newline="") as handle:
+            return class_keypoint_columns(next(csv.reader(handle), []), names, class_keypoints)
+    except OSError, csv.Error:
+        return {}
+
+
 def load_pose_preview(
     path: str,
     *,
     frame_index: int | None = None,
     row_limit: int = 10_000,
+    subject_class: str = "",
+    columns_by_class: Mapping[str, Mapping[str, str]] | None = None,
 ) -> PosePreview:
     """Load the highest-confidence animal pose on a requested or first valid frame."""
     requested_frame = int(frame_index) if frame_index is not None else None
@@ -826,14 +845,17 @@ def load_pose_preview(
         with open(path, "r", encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
             fieldnames = tuple(reader.fieldnames or ())
-            keypoint_names = tuple(
-                match.group(1)
+            csv_names = {
+                field[3:-2]: field[3:-2]
                 for field in fieldnames
-                if (match := re.fullmatch(r"kp_(.+)_x", field)) is not None
-            )
+                if field.startswith("kp_") and field.endswith("_x")
+            }
             for index, row in enumerate(reader):
                 if index >= max(0, int(row_limit)):
                     break
+                class_name = str(row.get("class_name") or "")
+                if subject_class and class_name != subject_class:
+                    continue
                 raw_frame = _finite_csv_float(row, "frame_index", "frame")
                 if not math.isfinite(raw_frame):
                     continue
@@ -857,9 +879,9 @@ def load_pose_preview(
                 )
                 bbox = bbox_values if all(math.isfinite(value) for value in bbox_values) else ()
                 keypoints: list[PosePreviewKeypoint] = []
-                for name in keypoint_names:
-                    x = _finite_csv_float(row, f"kp_{name}_x")
-                    y = _finite_csv_float(row, f"kp_{name}_y")
+                for key, name in (columns_by_class or {}).get(class_name, csv_names).items():
+                    x = _finite_csv_float(row, f"kp_{key}_x")
+                    y = _finite_csv_float(row, f"kp_{key}_y")
                     if not (math.isfinite(x) and math.isfinite(y)):
                         continue
                     keypoints.append(
@@ -867,7 +889,7 @@ def load_pose_preview(
                             name=name,
                             x=x,
                             y=y,
-                            confidence=_finite_csv_float(row, f"kp_{name}_conf"),
+                            confidence=_finite_csv_float(row, f"kp_{key}_conf"),
                         )
                     )
                 if not bbox and not keypoints:
@@ -886,7 +908,7 @@ def load_pose_preview(
                     frame_index=row_frame,
                     bbox=bbox,
                     keypoints=tuple(keypoints),
-                    class_name=str(row.get("class_name") or ""),
+                    class_name=class_name,
                     confidence=confidence,
                 )
     except OSError, csv.Error:
@@ -1053,6 +1075,8 @@ def build_analysis_job_config(
     samples_per_cluster: int,
     rois: Iterable[Mapping[str, Any]],
     subject_class: str = "",
+    pose_columns_by_class: Mapping[str, Mapping[str, str]] | None = None,
+    all_classes: bool | None = None,
 ) -> AnalysisRunConfig:
     """Validate a single- or dual-layer analysis job using the existing worker contract."""
     clean_mode = str(analysis_mode or "").strip().lower()
@@ -1125,6 +1149,12 @@ def build_analysis_job_config(
         rois=rois,
     )
     payload = base.as_dict()
+    if all_classes is not None:
+        payload["all_classes"] = all_classes
+    if pose_columns_by_class and LAYER_KEYPOINTS in selected_layers:
+        payload["pose_columns_by_class"] = {
+            name: list(columns) for name, columns in pose_columns_by_class.items()
+        }
     payload.update(
         {
             "subject_class": subject_class or (classes[0] if len(classes) == 1 else ""),

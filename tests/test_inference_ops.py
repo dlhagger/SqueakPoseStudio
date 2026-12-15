@@ -200,6 +200,41 @@ class _DepthModel:
 
 
 class InferenceOpsTests(unittest.TestCase):
+    def test_pose_worker_exports_only_each_class_landmarks_at_their_model_indices(self):
+        names = ["nose", "tail_base", "head/upper body", "tail base", "tail_base__2"]
+        schema = {"mouse": names[:2], "mouse 2": [names[0], *names[2:]]}
+        result = _Result(
+            boxes=_Boxes(xyxy=[[0, 0, 10, 10]] * 2, cls=[0, 1]),
+            keypoints=_Keypoints([[[i, i, 0.8] for i in range(5)]] * 2),
+            names={0: "mouse", 1: "mouse 2"},
+        )
+        with TemporaryDirectory() as tmp:
+            output = str(Path(tmp, "pose.csv"))
+            status = run_inference_worker(
+                {
+                    "mode": "pose",
+                    "model_path": "model.pt",
+                    "video_path": "source.mp4",
+                    "csv_path": output,
+                    "classes": list(schema),
+                    "kp_names": names,
+                    "class_keypoints": schema,
+                },
+                model_factory=lambda _: _PoseModel([result]),
+                cv2_module=_FakeCv2(["frame"]),
+                event_writer=lambda _: None,
+            )
+            self.assertEqual(status, 0)
+            with open(output, newline="") as handle:
+                reader = csv.DictReader(handle)
+                mouse, mouse2 = list(reader)
+                self.assertEqual(len(reader.fieldnames), len(set(reader.fieldnames)))
+            self.assertEqual(mouse["kp_tail_base_x"], "1")
+            self.assertEqual(mouse["kp_tail_base__2_x"], "")
+            self.assertEqual(mouse2["kp_tail_base_x"], "")
+            self.assertEqual(mouse2["kp_tail_base__2_x"], "3")
+            self.assertEqual(mouse2["kp_tail_base__2__2_x"], "4")
+
     def test_root_compatibility_exports_preserve_identity(self):
         public_names = (
             "DEPTH_FIELDNAMES",

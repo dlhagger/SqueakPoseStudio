@@ -380,6 +380,8 @@ class AnnotationControllerIntegrationTests(unittest.TestCase):
                         project_root="/planned/project",
                         app_base_dir="/planned/app",
                         layer_id=layers.LAYER_SEGMENTATION,
+                        pose_keypoints=window.pose_kp_names,
+                        class_keypoints=window.pose_class_keypoints,
                     )
                     dialog_type.return_value.exec.assert_not_called()
                     dialog_type.return_value.show.assert_called_once_with()

@@ -16,6 +16,7 @@ from squeakpose.project.layers import (
     normalize_layer_id,
 )
 from squeakpose.services.analysis import project_analysis_inputs
+from squeakpose.services.pose_columns import class_keypoint_columns
 from squeakpose.services.video_library import list_project_videos
 
 RANK_OVERALL = "overall"
@@ -182,7 +183,7 @@ class _FrameAccumulator:
     valid_detection_rows: int = 0
     overlays: list[InferenceReviewOverlay] = field(default_factory=list)
 
-    def add(self, row: Mapping[str, str]) -> None:
+    def add(self, row: Mapping[str, str], columns: Mapping[str, str] | None = None) -> None:
         time_value = _finite(row.get("time_seconds"))
         if self.time_seconds is None and time_value is not None:
             self.time_seconds = time_value
@@ -201,7 +202,7 @@ class _FrameAccumulator:
         )
         if not valid:
             return
-        self.overlays.append(overlay_from_inference_row(row, self.source.layer_id))
+        self.overlays.append(overlay_from_inference_row(row, self.source.layer_id, columns=columns))
         if subject_class and row.get("class_name") != subject_class:
             return
         self.valid_detection_rows += 1
@@ -211,9 +212,13 @@ class _FrameAccumulator:
         if track_id and track_id.lower() not in {"nan", "none", "-1"}:
             self.track_ids.add(track_id)
         if self.source.layer_id == LAYER_KEYPOINTS:
-            for column, raw_value in row.items():
-                if column.startswith("kp_") and column.endswith("_conf"):
-                    _append_finite(self.keypoint_confidences, raw_value)
+            confidence_columns = (
+                (f"kp_{key}_conf" for key in columns)
+                if columns is not None
+                else (key for key in row if key.startswith("kp_") and key.endswith("_conf"))
+            )
+            for column in confidence_columns:
+                _append_finite(self.keypoint_confidences, row.get(column))
 
     def finish(self) -> InferenceReviewCandidate:
         detection_count = max(
@@ -299,6 +304,8 @@ def scan_project_inference_quality(
     project_root: str,
     *,
     layer_id: str = LAYER_KEYPOINTS,
+    pose_keypoints: Sequence[str] = (),
+    class_keypoints: Mapping[str, Sequence[str]] | None = None,
     pool_per_mode_per_video: int = 150,
     progress_callback: Callable[[int, int, str], None] | None = None,
     cancel_requested: Callable[[], bool] | None = None,
@@ -325,6 +332,8 @@ def scan_project_inference_quality(
             scan = _scan_inference_source(
                 source,
                 pool_per_mode=pool_per_mode_per_video,
+                pose_keypoints=pose_keypoints,
+                class_keypoints=class_keypoints,
                 cancel_requested=cancel_requested,
             )
         except (OSError, UnicodeError, csv.Error, ValueError) as exc:
@@ -414,6 +423,8 @@ def _scan_inference_source(
     *,
     pool_per_mode: int,
     cancel_requested: Callable[[], bool] | None,
+    pose_keypoints: Sequence[str] = (),
+    class_keypoints: Mapping[str, Sequence[str]] | None = None,
 ) -> _SourceScanResult:
     pools = _BoundedCandidatePools(source.layer_id, pool_per_mode)
     current: _FrameAccumulator | None = None
@@ -434,6 +445,7 @@ def _scan_inference_source(
         reader = csv.DictReader(handle)
         if not reader.fieldnames or not ({"frame_index", "frame"} & set(reader.fieldnames)):
             raise ValueError("inference CSV does not contain a frame index")
+        by_class = class_keypoint_columns(reader.fieldnames, pose_keypoints, class_keypoints or {})
         for row_index, row in enumerate(reader):
             if cancel_requested is not None and row_index % 1000 == 0 and cancel_requested():
                 break
@@ -447,7 +459,7 @@ def _scan_inference_source(
                 if current is not None:
                     finish_frame(current)
                 current = _FrameAccumulator(source=source, frame_index=frame_index)
-            current.add(row)
+            current.add(row, by_class.get(row.get("class_name", "")))
     if current is not None:
         finish_frame(current)
     return _SourceScanResult(
@@ -556,6 +568,8 @@ def _layer_bbox(row: Mapping[str, str], layer_id: str) -> tuple[float, ...]:
 def overlay_from_inference_row(
     row: Mapping[str, str],
     layer_id: str,
+    *,
+    columns: Mapping[str, str] | None = None,
 ) -> InferenceReviewOverlay:
     bbox = _layer_bbox(row, layer_id)
     polygon: tuple[tuple[float, float], ...] = ()
@@ -576,13 +590,16 @@ def overlay_from_inference_row(
             pass
     keypoints: list[tuple[str, float, float, float]] = []
     if layer_id == LAYER_KEYPOINTS:
-        names = sorted(
-            column[3:-2] for column in row if column.startswith("kp_") and column.endswith("_x")
-        )
-        for name in names:
-            x = _finite(row.get(f"kp_{name}_x"))
-            y = _finite(row.get(f"kp_{name}_y"))
-            confidence = _finite(row.get(f"kp_{name}_conf"))
+        if columns is None:
+            columns = {
+                key[3:-2]: key[3:-2]
+                for key in sorted(row)
+                if key.startswith("kp_") and key.endswith("_x")
+            }
+        for key, name in columns.items():
+            x = _finite(row.get(f"kp_{key}_x"))
+            y = _finite(row.get(f"kp_{key}_y"))
+            confidence = _finite(row.get(f"kp_{key}_conf"))
             if x is not None and y is not None:
                 keypoints.append((name, x, y, confidence if confidence is not None else math.nan))
     track_id = str(row.get("track_id") or "").strip()

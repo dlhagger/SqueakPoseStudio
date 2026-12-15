@@ -1,6 +1,7 @@
 """Review the box assigned to each pose before replacing geometry."""
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt
@@ -31,19 +32,26 @@ class SegmentationBoxReviewDialog(QDialog):
         assignments: Sequence[int],
         image_path: str,
         parent: QWidget | None = None,
+        *,
+        allow_unpaired: bool = False,
+        image: QPixmap | None = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("Replace boxes from segmentation")
+        self.setWindowTitle(f"Replace boxes from segmentation · {Path(image_path).name}")
         self.resize(760, 650)
         self._entries = entries
         self._plans = plans
-        self._pixmap = QPixmap(image_path)
+        self._pixmap = image if image is not None else QPixmap(image_path)
         layout = QVBoxLayout(self)
         description = QLabel(
             "The geometry does not clearly distinguish these objects. Select a row to compare its current box "
             "(blue) with the proposed segmentation box (gold). Keypoints stay in their original image coordinates."
         )
         description.setWordWrap(True)
+        if allow_unpaired:
+            description.setText(
+                description.text() + " Unassigned masks become new boxes. Cancel skips this image."
+            )
         layout.addWidget(description)
         self.scene = QGraphicsScene(self)
         self.view = QGraphicsView(self.scene)
@@ -64,9 +72,12 @@ class SegmentationBoxReviewDialog(QDialog):
             for index, plan in enumerate(plans):
                 box = plan.box
                 combo.addItem(
-                    f"Mask {index + 1} · x {box.x:.0f}, y {box.y:.0f}, {box.w:.0f} × {box.h:.0f}"
+                    f"Mask {index + 1} · x {box.x:.0f}, y {box.y:.0f}, {box.w:.0f} × {box.h:.0f}",
+                    index,
                 )
-            combo.setCurrentIndex(source)
+            if allow_unpaired:
+                combo.addItem("Keep current box", -1)
+            combo.setCurrentIndex(combo.findData(source))
             combo.currentIndexChanged.connect(
                 lambda _index, selected_row=row: self._selection_changed(selected_row)
             )
@@ -89,16 +100,13 @@ class SegmentationBoxReviewDialog(QDialog):
 
     @property
     def assignments(self) -> tuple[int, ...]:
-        return tuple(combo.currentIndex() for combo in self.selectors)
+        return tuple(combo.currentData() for combo in self.selectors)
 
     def _validate(self) -> None:
-        valid = len(set(self.assignments)) == len(self.selectors)
+        assigned = [index for index in self.assignments if index >= 0]
+        valid = len(set(assigned)) == len(assigned)
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
-        self.validation_label.setText(
-            ""
-            if valid
-            else "Each mask must be assigned once. Choose a different mask for duplicate selections."
-        )
+        self.validation_label.setText("" if valid else "Choose a different mask for each instance.")
 
     def _selection_changed(self, row: int) -> None:
         self.table.selectRow(row)
@@ -112,11 +120,12 @@ class SegmentationBoxReviewDialog(QDialog):
         self.scene.addPixmap(self._pixmap)
         entry = self._entries[row]
         box = entry["bbox"]
-        plan = self._plans[self.selectors[row].currentIndex()]
-        for x, y, width, height, color in (
-            (box["x"], box["y"], box["w"], box["h"], "#68bfff"),
-            (plan.box.x, plan.box.y, plan.box.w, plan.box.h, "#ffd166"),
-        ):
+        boxes = [(box["x"], box["y"], box["w"], box["h"], "#68bfff")]
+        source = self.selectors[row].currentData()
+        if source >= 0:
+            proposed = self._plans[source].box
+            boxes.append((proposed.x, proposed.y, proposed.w, proposed.h, "#ffd166"))
+        for x, y, width, height, color in boxes:
             pen = QPen(QColor(color), 2)
             pen.setCosmetic(True)
             self.scene.addRect(x, y, width, height, pen)

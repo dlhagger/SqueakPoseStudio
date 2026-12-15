@@ -16,6 +16,7 @@ from squeakpose.project.layers import (
     layer_worker_mode,
     normalize_layer_id,
 )
+from squeakpose.services.prediction_serialization import project_prediction_classes
 
 
 class PredictionValidationError(ValueError):
@@ -383,7 +384,7 @@ def plan_prediction_application(
             ),
         )
 
-    raw_detections = prediction.get("detections") or []
+    raw_detections = project_prediction_classes(prediction, class_names).get("detections") or []
     if not isinstance(raw_detections, list) or not raw_detections:
         return PredictionApplicationPlan(layer_id=layer_id, outcome="no_detections")
     detections = [detection for detection in raw_detections if isinstance(detection, Mapping)]

@@ -270,6 +270,19 @@ class ProjectSchemaNameTests(unittest.TestCase):
                 )
             self.assertIn("class_keypoints.json entry 'mouse'", str(raised.exception))
 
+    def test_session_distinguishes_empty_and_missing_class_keypoints(self):
+        with TemporaryDirectory() as tmp:
+            session = ProjectSession(
+                tmp,
+                pose_classes=["mouse", "object"],
+                pose_keypoints=["nose"],
+                pose_class_keypoints={"object": []},
+            )
+            self.assertEqual(
+                session.snapshot().layer(LAYER_KEYPOINTS).class_keypoint_mapping(),
+                {"mouse": ["nose"], "object": []},
+            )
+
     def test_capture_active_state_rejects_duplicates_and_keeps_previous_schema(self):
         with TemporaryDirectory() as tmp:
             session = ProjectSession(tmp, pose_classes=["mouse"], pose_keypoints=["nose"])

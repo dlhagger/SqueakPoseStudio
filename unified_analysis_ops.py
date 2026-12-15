@@ -35,7 +35,11 @@ from analysis_ops import (
     run_behavior_clustering,
 )
 from segmentation_analysis_ops import _parse_polygon, compute_segmentation_detection_features
-from squeakpose.services.analysis_subjects import select_subject_rows
+from squeakpose.services.analysis_subjects import (
+    read_analysis_csv,
+    select_pose_columns,
+    select_subject_rows,
+)
 from squeakpose.services.cancellation import raise_if_canceled
 
 POSE_SKELETON = (
@@ -57,7 +61,7 @@ def _numeric(series: pd.Series) -> pd.Series:
 
 
 def _read_pose_csv(path: str) -> pd.DataFrame:
-    columns = pd.read_csv(path, nrows=0).columns.tolist()
+    columns = read_analysis_csv(path, nrows=0).columns.tolist()
     keep = [
         column
         for column in columns
@@ -72,15 +76,15 @@ def _read_pose_csv(path: str) -> pd.DataFrame:
         }
         and not column.endswith(("_x_norm", "_y_norm"))
     ]
-    return pd.read_csv(path, usecols=keep).dropna(axis=1, how="all")
+    return read_analysis_csv(path, usecols=keep).dropna(axis=1, how="all")
 
 
 def _read_segmentation_csv(path: str) -> pd.DataFrame:
-    columns = pd.read_csv(path, nrows=0).columns.tolist()
+    columns = read_analysis_csv(path, nrows=0).columns.tolist()
     # binary_mask is a large redundant raster serialization. The polygon is
     # sufficient to reproduce geometry, overlays, and every unified feature.
     keep = [column for column in columns if column not in {"binary_mask", "model_path"}]
-    return pd.read_csv(path, usecols=keep).dropna(axis=1, how="all")
+    return read_analysis_csv(path, usecols=keep).dropna(axis=1, how="all")
 
 
 TRACK_ID_COLUMNS = ("track_id", "tracker_id", "tracking_id")
@@ -604,6 +608,7 @@ def build_unified_frame_table(
 ) -> pd.DataFrame:
     """Construct an identity-aware frame table from pose and mask detections."""
     count = _frame_count(pose_raw, segmentation_raw, video_path)
+    pose_raw = select_pose_columns(pose_raw, config.pose_columns_by_class.get(config.subject_class))
     if config.subject_class:
         pose_raw = select_subject_rows(pose_raw, config.subject_class)
         segmentation_raw = select_subject_rows(segmentation_raw, config.subject_class)
@@ -1493,7 +1498,7 @@ def _run_unified_analysis_workflow_unpublished(
     table.to_csv(analysis_csv, index=False)
     # Derivative products deliberately read the persisted table so there is no
     # hidden in-memory analysis state that can diverge from analysis.csv.
-    analysis = pd.read_csv(analysis_csv, low_memory=False)
+    analysis = read_analysis_csv(analysis_csv, low_memory=False)
 
     _progress(progress_callback, 5, total, "Writing ROI and keypoint summary tables")
     roi_outputs = _write_roi_tables(analysis, tables_dir, fps)
@@ -1664,7 +1669,7 @@ def run_unified_analysis_workflow(
     """Run combined analysis and publish its outputs on success."""
     if not config.output_dir:
         raise AnalysisError("Select an output directory.")
-    if config.subject_class == "*":
+    if config.analyzes_all_classes:
         from analysis_ops import run_all_class_analysis
 
         return run_all_class_analysis(

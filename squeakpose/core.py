@@ -506,7 +506,9 @@ def _finite_float(raw: str) -> float:
 
 def _parse_class_id(raw: str, class_count: int) -> int:
     value = _finite_float(raw)
-    cid = int(round(value))
+    if not value.is_integer():
+        raise ValueError(f"non-integer class ID {raw}")
+    cid = int(value)
     if cid < 0 or cid >= class_count:
         raise ValueError(raw)
     return cid

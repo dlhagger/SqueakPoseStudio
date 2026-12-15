@@ -21,6 +21,7 @@ from squeakpose.core import commit_staged_paths, remove_path, staging_path_for
 from squeakpose.project.layers import LAYER_KEYPOINTS, LAYER_SEGMENTATION, normalize_layer_id
 from squeakpose.services.analysis import DEFAULT_ONE_EURO_BETA, DEFAULT_ONE_EURO_MIN_CUTOFF
 from squeakpose.services.analysis_errors import AnalysisError
+from squeakpose.services.analysis_subjects import read_analysis_csv, select_pose_columns
 from squeakpose.services.cancellation import OperationCanceled, raise_if_canceled
 
 ProgressCallback = Optional[Callable[[int, int, str], None]]
@@ -224,11 +225,20 @@ class AnalysisConfig:
     cluster_clip_length_sec: float = 2.0
     samples_per_cluster: int = 1
     rois: list[dict[str, Any]] = field(default_factory=list)
+    pose_columns_by_class: dict[str, list[str]] = field(default_factory=dict)
+    all_classes: bool | None = None
+
+    @property
+    def analyzes_all_classes(self) -> bool:
+        # Older worker configurations used "*" as the only all-classes marker.
+        return self.subject_class == "*" if self.all_classes is None else self.all_classes
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "AnalysisConfig":
         return cls(
             subject_class=str(raw.get("subject_class") or ""),
+            pose_columns_by_class=dict(raw.get("pose_columns_by_class") or {}),
+            all_classes=raw.get("all_classes"),
             detections_csv=str(raw.get("detections_csv") or ""),
             output_dir=str(raw.get("output_dir") or ""),
             layer_id=(normalize_layer_id(raw.get("layer_id")) if raw.get("layer_id") else ""),
@@ -730,8 +740,8 @@ def build_combined_analysis_outputs(
     rois: Any = None,
 ) -> dict[str, Any]:
     """Outer-join primary pose/mask tracks and write a provenance-rich frame table."""
-    pose = pd.read_csv(pose_feature_csv).dropna(axis=1, how="all")
-    segmentation = pd.read_csv(segmentation_feature_csv).dropna(axis=1, how="all")
+    pose = read_analysis_csv(pose_feature_csv).dropna(axis=1, how="all")
+    segmentation = read_analysis_csv(segmentation_feature_csv).dropna(axis=1, how="all")
     _require_columns(pose, ["frame_index", "bbox_center_x", "bbox_center_y"])
     _require_columns(segmentation, ["frame_index", "bbox_center_x", "bbox_center_y"])
 
@@ -2187,7 +2197,7 @@ def _run_analysis_workflow_unpublished(
     output_dir = Path(config.output_dir)
 
     _progress(progress_callback, 1, total_steps, "Loading detections CSV")
-    raw = pd.read_csv(config.detections_csv).dropna(axis=1, how="all")
+    raw = read_analysis_csv(config.detections_csv).dropna(axis=1, how="all")
     from segmentation_analysis_ops import (
         _run_segmentation_analysis_workflow_unpublished,
         is_segmentation_inference_csv,
@@ -2211,6 +2221,7 @@ def _run_analysis_workflow_unpublished(
     from squeakpose.services.analysis_subjects import select_subject_rows
 
     raw = select_subject_rows(raw, config.subject_class)
+    raw = select_pose_columns(raw, config.pose_columns_by_class.get(config.subject_class))
     _require_columns(raw, ["frame_index", "bbox_center_x", "bbox_center_y"])
 
     video_path = config.video_path.strip() or _first_existing_video_path(raw)
@@ -2314,7 +2325,7 @@ def _write_center_distances(result: dict[str, Any]) -> None:
     from squeakpose.services.center_distances import add_center_distances
 
     path = Path(result["feature_csv"])
-    features = pd.read_csv(path)
+    features = read_analysis_csv(path)
     scale = result.get("summary", {}).get("mm_per_pixel")
     features = add_center_distances(features, float(scale) if scale is not None else None)
     features.to_csv(path, index=False)
@@ -2368,6 +2379,7 @@ def run_all_class_analysis(
             class_config = replace(
                 config,
                 subject_class=name,
+                all_classes=False,
                 make_annotated_video=False,
                 output_dir=str(Path(workspace) / prefix),
             )
@@ -2386,7 +2398,7 @@ def run_all_class_analysis(
             # are temporary and are never exposed as analysis outputs.
             result = runner(class_config, progress)
             summaries[name] = result["summary"]
-            frame = pd.read_csv(result["feature_csv"]).copy()
+            frame = read_analysis_csv(result["feature_csv"]).copy()
             frame["analysis_class"] = name
             for column in ("trajectory_id", "animal_id"):
                 if column in frame:
@@ -2407,11 +2419,11 @@ def run_all_class_analysis(
                 {**row, "analysis_class": name} for row in result.get("roi_summary", [])
             )
             if result.get("roi_transition_csv"):
-                transitions = pd.read_csv(result["roi_transition_csv"])
+                transitions = read_analysis_csv(result["roi_transition_csv"])
                 transitions["analysis_class"] = name
                 transition_tables.append(transitions)
             if detections is None and result.get("segmentation_detections_csv"):
-                detections = pd.read_csv(result["segmentation_detections_csv"])
+                detections = read_analysis_csv(result["segmentation_detections_csv"])
 
         combined = pd.concat(features, ignore_index=True).sort_values(
             ["frame_index", "analysis_class"]
@@ -2520,7 +2532,7 @@ def run_analysis_workflow(
     config: AnalysisConfig, progress_callback: ProgressCallback = None
 ) -> dict[str, Any]:
     """Run pose or segmentation analysis and publish its outputs on success."""
-    if config.subject_class == "*":
+    if config.analyzes_all_classes:
         return run_all_class_analysis(
             config,
             input_paths=[config.detections_csv],

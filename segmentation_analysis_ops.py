@@ -35,7 +35,7 @@ from analysis_ops import (
     normalize_rois,
     run_behavior_clustering,
 )
-from squeakpose.services.analysis_subjects import select_subject_rows
+from squeakpose.services.analysis_subjects import read_analysis_csv, select_subject_rows
 from squeakpose.services.cancellation import raise_if_canceled
 
 SEGMENTATION_REQUIRED_COLUMNS = ["frame", "det", "x1", "y1", "x2", "y2", "mask_polygon"]
@@ -916,7 +916,7 @@ def _run_segmentation_analysis_workflow_unpublished(
 
     if raw is None:
         _progress(progress_callback, 1, total_steps, "Loading segmentation CSV")
-        raw = pd.read_csv(config.detections_csv).dropna(axis=1, how="all")
+        raw = read_analysis_csv(config.detections_csv).dropna(axis=1, how="all")
     if not is_segmentation_inference_csv(raw):
         missing = [col for col in SEGMENTATION_REQUIRED_COLUMNS if col not in raw.columns]
         raise AnalysisError(f"Segmentation CSV is missing required columns: {', '.join(missing)}")
@@ -1049,7 +1049,7 @@ def run_segmentation_analysis_workflow(
     raw: Optional[pd.DataFrame] = None,
 ) -> dict[str, Any]:
     """Run segmentation analysis and publish its outputs on success."""
-    if config.subject_class == "*":
+    if config.analyzes_all_classes:
         from analysis_ops import run_all_class_analysis
 
         return run_all_class_analysis(

@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from squeakpose.project.paths import ProjectPaths
 from squeakpose.project.safety import ProjectPathError, is_path_within_project
 from squeakpose.services.image_queue import (
     ImageQueueNavigator,
@@ -11,10 +12,56 @@ from squeakpose.services.image_queue import (
     plan_image_deletion,
     queue_progress,
     scan_image_queue,
+    unlabeled_image_copies,
 )
 
 
 class ImageQueueServiceTests(unittest.TestCase):
+    def test_bulk_cleanup_groups_only_unannotated_images_across_the_project(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = ProjectPaths.from_root(tmp)
+            files = [
+                "images_to_label/drop.png",
+                "images_all/drop.png",
+                "datasets/segment/images/val/drop.png",
+                "datasets/detect/images/train/export.jpg",
+                "images_to_label/pose.png",
+                "labels_all/Pose.txt",
+                "images_all/mask.jpg",
+                "labels_seg_all/mask.txt",
+                "images_to_label/depth.png",
+                "depth maps/images/depth.npy",
+                "images_to_label/background.bmp",
+                "datasets/pose/labels/train/background.txt",
+                "images_all/preview.png",
+                "annotations/segmentation/preview_annotated.png",
+                "images_to_label/ambiguous.png",
+                "images_all/ambiguous.jpeg",
+                "images_to_label/edit.png",
+                "distillation/unlabeled_images/other.jpg",
+            ]
+            for name in files:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            candidates = unlabeled_image_copies(paths, protected_image="edit.png")
+            self.assertEqual(set(candidates), {"drop.png", "export.jpg"})
+            self.assertEqual(set(candidates["drop.png"]), {str(root / f) for f in files[:3]})
+
+    def test_bulk_cleanup_rejects_redirected_directories(self):
+        with TemporaryDirectory() as tmp:
+            paths = ProjectPaths.from_root(tmp)
+            queue = Path(paths.images_to_label)
+            real = Path(tmp, "elsewhere")
+            real.mkdir()
+            try:
+                queue.symlink_to(real, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            with self.assertRaises(ProjectPathError):
+                unlabeled_image_copies(paths)
+
     def test_navigator_owns_filter_and_cyclic_index_transitions(self):
         images = ["first.jpg", "second.png", "third.webp"]
         usable = {os.path.join("labels", "second.txt")}

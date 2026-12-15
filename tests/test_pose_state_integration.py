@@ -120,6 +120,12 @@ class PoseStateIntegrationTests(unittest.TestCase):
                     window.save_template_for_current_class()
                     template_path = Path(window._template_path_for_class("mouse"))
                     self.assertTrue(template_path.is_file())
+                    self.assertNotEqual(
+                        window._template_path_for_class("mouse 2"),
+                        window._template_path_for_class("mouse_2"),
+                    )
+                    # Templates saved before the filename change still load by owner.
+                    template_path.rename(template_path.with_name("mouse.json"))
 
                     window._clear_class_items(0, drop_cache=True)
                     window.pose_edit_state.select_class(

@@ -115,7 +115,7 @@ def plan_video_review_dialog(
             "classes": list(pose_classes),
             "kp_names": list(pose_keypoints),
             "class_keypoints": {
-                name: list(pose_class_keypoints.get(name, ())) for name in pose_classes
+                name: list(pose_class_keypoints.get(name, pose_keypoints)) for name in pose_classes
             },
         },
         LAYER_SEGMENTATION: {

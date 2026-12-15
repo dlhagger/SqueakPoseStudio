@@ -7,7 +7,7 @@ import gc
 import importlib.util
 import json
 import os
-import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -15,6 +15,8 @@ from typing import Any, Callable, Optional
 from squeakpose.core import InferenceCsvWriter, build_segmentation_inference_rows
 from squeakpose.depth_ops import colorize_depth_map, depth_array_from_result, depth_map_summary
 from squeakpose.services.class_tracking import install_class_isolated_tracking
+from squeakpose.services.pose_columns import keypoint_column_key as keypoint_column_key
+from squeakpose.services.pose_columns import keypoint_column_keys
 from squeakpose.services.tracking import resolve_subject_class
 
 ProgressCallback = Callable[[int, int, str], None]
@@ -157,15 +159,9 @@ def probe_video_metadata(video_path: str, cv2_module: Any) -> VideoMetadata:
                 pass
 
 
-def keypoint_column_key(name: str, idx: int) -> str:
-    safe = re.sub(r"[^0-9a-zA-Z_]+", "_", (name or f"kp{idx}").strip().lower())
-    return safe.strip("_") or f"kp{idx}"
-
-
 def pose_inference_fieldnames(kp_names: list[str]) -> list[str]:
     kp_columns: list[str] = []
-    for idx, kp_name in enumerate(kp_names):
-        key = keypoint_column_key(kp_name, idx)
+    for key in keypoint_column_keys(kp_names):
         kp_columns.extend(
             [
                 f"kp_{key}_x",
@@ -416,6 +412,7 @@ def pose_inference_rows_from_result(
     fps: float,
     kp_names: list[str],
     classes: list[str],
+    class_keypoints: Mapping[str, Sequence[str]] | None = None,
     tracking_enabled: bool = False,
     subject_class: str = "",
     expected_animal_count: int = 1,
@@ -426,8 +423,6 @@ def pose_inference_rows_from_result(
     img_h, img_w = _result_shape(result)
     detections = int(len(result.boxes) if getattr(result, "boxes", None) is not None else 0)
     speed = getattr(result, "speed", {}) or {}
-    fieldnames = pose_inference_fieldnames(kp_names)
-    kp_columns = [col for col in fieldnames if col.startswith("kp_")]
     ids_list, tracking_metadata = _track_metadata(
         getattr(result, "boxes", None),
         tracking_enabled=tracking_enabled,
@@ -449,7 +444,7 @@ def pose_inference_rows_from_result(
                 img_w=img_w,
                 img_h=img_h,
                 speed=speed,
-                kp_columns=kp_columns,
+                kp_columns=pose_inference_fieldnames(kp_names)[len(POSE_BASE_FIELDNAMES) :],
                 track_metadata=tracking_metadata,
             )
         ]
@@ -470,6 +465,7 @@ def pose_inference_rows_from_result(
     mask_segments = getattr(getattr(result, "masks", None), "xy", []) or []
 
     rows: list[dict[str, Any]] = []
+    column_keys = keypoint_column_keys(kp_names)
     for det_idx in range(detections):
         try:
             x1, y1, x2, y2 = xyxy[det_idx]
@@ -542,8 +538,10 @@ def pose_inference_rows_from_result(
             "mask_vertices": mask_vertices,
         }
 
-        for idx_kp, kp_name in enumerate(kp_names):
-            key = keypoint_column_key(kp_name, idx_kp)
+        allowed = (class_keypoints or {}).get(row["class_name"])
+        for idx_kp, key in enumerate(column_keys):
+            if allowed is not None and kp_names[idx_kp] not in allowed:
+                continue
             abs_val = kp_values[idx_kp] if idx_kp < len(kp_values) else [None, None, None]
             norm_val = kp_norm_values[idx_kp] if idx_kp < len(kp_norm_values) else [None, None]
             row[f"kp_{key}_x"] = abs_val[0] if abs_val and abs_val[0] is not None else ""
@@ -662,6 +660,7 @@ def run_pose_video_inference(
     model_path: str,
     classes: list[str],
     kp_names: list[str],
+    class_keypoints: Mapping[str, Sequence[str]] | None = None,
     device: str,
     batch_size: int,
     total_frames: int,
@@ -702,6 +701,7 @@ def run_pose_video_inference(
                 fps=fps,
                 kp_names=kp_names,
                 classes=classes,
+                class_keypoints=class_keypoints,
                 tracking_enabled=tracking_enabled,
                 subject_class=subject_class,
                 expected_animal_count=expected_animal_count,

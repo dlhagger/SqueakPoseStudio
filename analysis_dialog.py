@@ -8,7 +8,7 @@ import os
 import sys
 from typing import Any, Optional
 
-from PyQt6.QtCore import QPointF, QProcess, QRectF, QSize, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QPointF, QProcess, QRectF, QSignalBlocker, QSize, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QDesktopServices,
@@ -64,6 +64,7 @@ from squeakpose.services.analysis import (
     load_pose_preview,
     load_segmentation_preview,
     project_analysis_bundles,
+    project_pose_csv_columns,
     project_video_analysis_status,
     record_project_video_analysis_output,
     safe_analysis_stem,
@@ -625,6 +626,8 @@ class AnalysisDialog(QDialog):
         project_root: str,
         app_base_dir: str,
         layer_id: str = "",
+        pose_keypoints: tuple[str, ...] | list[str] = (),
+        class_keypoints: dict[str, list[str]] | None = None,
     ):
         super().__init__(parent)
         self.layer_id = normalize_layer_id(layer_id)
@@ -641,6 +644,9 @@ class AnalysisDialog(QDialog):
         self.last_output_dir = ""
         self.annotation_state = AnalysisAnnotationState()
         self.analysis_inputs = {LAYER_KEYPOINTS: "", LAYER_SEGMENTATION: ""}
+        self._pose_keypoints = pose_keypoints
+        self._class_keypoints = class_keypoints or {}
+        self._pose_columns_by_class: dict[str, dict[str, str]] = {}
         self._selected_bundle: Optional[ProjectAnalysisBundle] = None
         self._analysis_statuses: dict[str, ProjectVideoAnalysisStatus] = {}
         self._active_setup_video_name = ""
@@ -736,6 +742,9 @@ class AnalysisDialog(QDialog):
         self.analysis_class_combo = ThemedComboBox(self)
         self.analysis_class_combo.setObjectName("AnalysisClassCombo")
         self.analysis_class_combo.addItem("All classes", "*")
+        self.analysis_class_combo.currentIndexChanged.connect(
+            lambda _index: self._load_preview_frame(silent=True)
+        )
         self.analysis_class_combo.setToolTip(
             "Choose whose movement to analyze. Inference tracks and exports all classes."
         )
@@ -1233,6 +1242,7 @@ class AnalysisDialog(QDialog):
         self._setup_restore_refused = False
         self._clear_annotations(persist=False)
         option = self.project_video_combo.itemData(index)
+        self._pose_columns_by_class = {}
         if not isinstance(option, ProjectAnalysisBundle):
             self._selected_bundle = None
             self.analysis_inputs = {LAYER_KEYPOINTS: "", LAYER_SEGMENTATION: ""}
@@ -1257,6 +1267,9 @@ class AnalysisDialog(QDialog):
             self._show_analysis_status(None)
             return
         self._selected_bundle = option
+        self._pose_columns_by_class = project_pose_csv_columns(
+            option.keypoints_csv, self._pose_keypoints, self._class_keypoints
+        )
         self._show_analysis_status(self._analysis_statuses.get(option.video_name))
         self.analysis_inputs = {
             LAYER_KEYPOINTS: option.keypoints_csv,
@@ -1351,7 +1364,11 @@ class AnalysisDialog(QDialog):
 
         if not hasattr(self, "analysis_class_combo"):
             return
-        previous = self.analysis_class_combo.currentData()
+        previous = (
+            self.analysis_class_combo.currentText()
+            if self.analysis_class_combo.currentIndex() > 0
+            else None
+        )
         mode = self._analysis_mode()
         paths = (
             [path for path in self.analysis_inputs.values() if path]
@@ -1359,15 +1376,16 @@ class AnalysisDialog(QDialog):
             else [self.analysis_inputs.get(mode) or self.csv_edit.text().strip()]
         )
         classes = analysis_class_names(paths)
-        self.analysis_class_combo.clear()
-        self.analysis_class_combo.addItem("All classes", "*")
-        for name in classes:
-            self.analysis_class_combo.addItem(name, name)
-        selected = self.analysis_class_combo.findData(previous)
-        if selected > 0:
-            self.analysis_class_combo.setCurrentIndex(selected)
-        elif len(classes) == 1:
-            self.analysis_class_combo.setCurrentIndex(1)
+        with QSignalBlocker(self.analysis_class_combo):
+            self.analysis_class_combo.clear()
+            self.analysis_class_combo.addItem("All classes", "*")
+            for name in classes:
+                self.analysis_class_combo.addItem(name, name)
+            selected = classes.index(previous) + 1 if previous in classes else -1
+            if selected > 0:
+                self.analysis_class_combo.setCurrentIndex(selected)
+            elif len(classes) == 1:
+                self.analysis_class_combo.setCurrentIndex(1)
 
     def _analysis_mode(self) -> str:
         return str(self.analysis_mode_combo.currentData() or self.layer_id)
@@ -1493,6 +1511,7 @@ class AnalysisDialog(QDialog):
         self._active_setup_video_name = ""
         self._setup_restore_refused = False
         self._selected_bundle = None
+        self._pose_columns_by_class = {}
         self.analysis_inputs = {LAYER_KEYPOINTS: "", LAYER_SEGMENTATION: ""}
         self.analysis_inputs[self.layer_id] = csv_path
         self._populate_analysis_modes((self.layer_id,))
@@ -1581,8 +1600,15 @@ class AnalysisDialog(QDialog):
                 self.video_edit.setText(video_path)
 
         segmentation_csv = self.analysis_inputs.get(LAYER_SEGMENTATION) or ""
+        subject_class = (
+            self.analysis_class_combo.currentText()
+            if self.analysis_class_combo.currentIndex() > 0
+            else ""
+        )
         segmentation_preview = (
-            load_segmentation_preview(segmentation_csv) if segmentation_csv else None
+            load_segmentation_preview(segmentation_csv, subject_class=subject_class)
+            if segmentation_csv
+            else None
         )
         polygons = (
             [list(polygon) for polygon in segmentation_preview.polygons]
@@ -1593,6 +1619,8 @@ class AnalysisDialog(QDialog):
         pose_preview = (
             load_pose_preview(
                 pose_csv,
+                subject_class=subject_class,
+                columns_by_class=self._pose_columns_by_class,
                 frame_index=segmentation_preview.frame_index if polygons else None,
             )
             if pose_csv
@@ -1976,6 +2004,8 @@ class AnalysisDialog(QDialog):
             project_root=self.project_root,
             analysis_mode=self._analysis_mode(),
             subject_class=str(self.analysis_class_combo.currentData() or ""),
+            pose_columns_by_class=self._pose_columns_by_class,
+            all_classes=self.analysis_class_combo.currentIndex() == 0,
             analysis_inputs=self.analysis_inputs,
             video_path=self.video_edit.text(),
             output_dir=self.output_edit.text(),

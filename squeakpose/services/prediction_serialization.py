@@ -2,10 +2,40 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from squeakpose.project.layers import normalize_layer_id
+
+
+def project_prediction_classes(
+    payload: Mapping[str, Any], classes: Sequence[str]
+) -> Mapping[str, Any]:
+    """Resolve a known model vocabulary to the project's positional class IDs."""
+    names = payload.get("class_names")
+    positions = {name: index for index, name in enumerate(classes)}
+    if (
+        not isinstance(names, Mapping)
+        or not names
+        or not all(isinstance(name, str) and name in positions for name in names.values())
+    ):
+        return payload
+    ids = {str(source): positions[name] for source, name in names.items()}
+    if all(source == str(target) for source, target in ids.items()):
+        return payload
+    detections = payload.get("detections")
+    if not isinstance(detections, list):
+        return payload
+    return {
+        **payload,
+        "class_names": {str(i): name for i, name in enumerate(classes)},
+        "detections": [
+            {**det, "class_id": ids[str(det["class_id"])]}
+            if isinstance(det, Mapping) and str(det.get("class_id")) in ids
+            else det
+            for det in detections
+        ],
+    }
 
 
 def _to_list(value: Any) -> list:
@@ -129,6 +159,12 @@ def serialize_prediction_result(
     boxes = getattr(result, "boxes", None)
     if boxes is None or len(boxes) == 0:
         return payload
+
+    names = getattr(result, "names", None)
+    if isinstance(names, Mapping):
+        payload["class_names"] = {str(i): str(name) for i, name in names.items()}
+    elif isinstance(names, (list, tuple)):
+        payload["class_names"] = {str(i): str(name) for i, name in enumerate(names)}
 
     xyxy = _to_list(getattr(boxes, "xyxy", None))
     confs = _to_list(getattr(boxes, "conf", None)) or [0.0] * len(xyxy)

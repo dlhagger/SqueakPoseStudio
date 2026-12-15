@@ -48,6 +48,29 @@ def mixed_rows():
 
 
 class MixedClassInferenceTests(unittest.TestCase):
+    def test_all_classes_preserves_literal_csv_names_and_class_specific_columns(self):
+        from analysis_ops import run_analysis_workflow
+        from squeakpose.services.analysis_subjects import read_analysis_csv
+
+        names = ["01", "NA", "None", "*"]
+        with TemporaryDirectory() as tmp:
+            rows = []
+            for index, name in enumerate(names):
+                row = _pose_row(0, index, index + 1, 10 * index)
+                row.update(class_name=name, kp_nose_x=42, kp_head_x=73)
+                rows.append(row)
+            path = Path(tmp, "pose.csv")
+            pd.DataFrame(rows).to_csv(path, index=False)
+            config = self.config(subject_class="*", pose_columns_by_class={"*": ["nose"]})
+            config.detections_csv = str(path)
+            config.output_dir = str(Path(tmp, "analysis"))
+            result = run_analysis_workflow(config)
+            features = read_analysis_csv(result["feature_csv"]).set_index("analysis_class")
+            self.assertEqual(set(features.index), set(names))
+            self.assertTrue(pd.isna(features.loc["*", "kp_head_x"]))
+            self.assertEqual(features.loc["*", "kp_nose_x"], 42)
+            self.assertEqual(features.loc["01", "kp_head_x"], 73)
+
     def config(self, **kwargs):
         return AnalysisConfig(
             detections_csv="", output_dir="unused", smooth=False, make_plots=False, **kwargs

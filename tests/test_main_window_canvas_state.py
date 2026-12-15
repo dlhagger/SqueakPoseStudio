@@ -144,6 +144,194 @@ class MainWindowRegressionTests(unittest.TestCase):
 
     # Item 1 -------------------------------------------------------------------------
 
+    def test_labels_menu_cleanup_confirms_rechecks_labels_and_preserves_current_edits(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stack, window, paths = self._open_window(
+                root, images={"a.png": None, "b.png": None, "c.png": None}
+            )
+            with stack:
+                queue = Path(paths["images_to_label"])
+                window.add_bbox(qt_core.QRectF(3, 4, 10, 12))
+                b_copy = Path(paths["images_all"]) / "b.png"
+                _write_png(b_copy)
+                menus = {a.text().replace("&", ""): a.menu() for a in window.menuBar().actions()}
+                self.assertEqual(list(menus), ["File", "Videos", "Labels"])
+                action = window.delete_unlabeled_action
+                self.assertIn(action, menus["Labels"].actions())
+                self.assertIn(window.transfer_boxes_action, menus["Labels"].actions())
+                self.assertNotIn(action, menus["File"].actions())
+                self.assertFalse(
+                    any(action in bar.actions() for bar in window.findChildren(qt_widgets.QToolBar))
+                )
+                with patch.object(
+                    qt_widgets.QMessageBox, "exec", return_value=StandardButton.Cancel
+                ):
+                    action.trigger()
+                self.assertTrue((queue / "b.png").exists())
+                self.assertTrue(b_copy.exists())
+
+                def confirm(dialog):
+                    self.assertIn("2 unlabeled images", dialog.text())
+                    self.assertIn("3 image files", dialog.informativeText())
+                    self.assertIn(os.path.join("images_all", "b.png"), dialog.detailedText())
+                    self.assertEqual(dialog.defaultButton(), dialog.button(StandardButton.Cancel))
+                    (Path(paths["labels_seg_all"]) / "c.txt").touch()
+                    _write_png(queue / "new.png")
+                    return StandardButton.Yes
+
+                with patch.object(qt_widgets.QMessageBox, "exec", new=confirm):
+                    action.trigger()
+                self.assertEqual(window.images, ["a.png", "c.png", "new.png"])
+                self.assertFalse(b_copy.exists())
+                self.assertEqual(Path(window.current_image_path), queue / "a.png")
+                self.assertTrue(window.bboxes)
+                self.assertIn("Skipped 1", window.status.currentMessage())
+                window._set_analysis_read_only(True)
+                self.assertFalse(action.isEnabled())
+                self.assertFalse(window.transfer_boxes_action.isEnabled())
+                window._set_analysis_read_only(False)
+                self.assertTrue(action.isEnabled())
+                self.assertTrue(window.transfer_boxes_action.isEnabled())
+
+    def test_labels_menu_cleanup_can_empty_the_queue(self):
+        with TemporaryDirectory() as tmp:
+            stack, window, paths = self._open_window(Path(tmp))
+            with (
+                stack,
+                patch.object(qt_widgets.QMessageBox, "exec", return_value=StandardButton.Yes),
+            ):
+                window.delete_unlabeled_action.trigger()
+                self.assertFalse((Path(paths["images_to_label"]) / "frame001.png").exists())
+                self.assertEqual(window.images, [])
+                self.assertFalse(window.current_image_path)
+                self.assertIn("0/0", window.progress_label.text())
+
+    def test_dataset_box_transfer_saves_masks_and_preserves_existing_keypoints_on_rerun(self):
+        with TemporaryDirectory() as tmp:
+            stack, window, paths = self._open_window(Path(tmp))
+            with stack:
+                masks = Path(paths["labels_seg_all"])
+                poses = Path(paths["labels_all"])
+                stored = Path(paths["images_all"])
+                _write_png(stored / "archived.png", 80, 50)
+                left = "0 .1 .1 .4 .1 .4 .5 .1 .5\n"
+                right = "0 .6 .4 .9 .4 .9 .8 .6 .8\n"
+                (masks / "frame001.txt").write_text(right + left)
+                (masks / "archived.txt").write_text(right)
+                suffix = ".222222222  .33 1  .299999999 .4 2"
+                (poses / "frame001.txt").write_text("0 .25 .3 .25 .35 " + suffix + "\n")
+                window.load_image()
+                with (
+                    patch.object(
+                        qt_widgets.QMessageBox, "question", return_value=StandardButton.Yes
+                    ),
+                    patch.object(
+                        qt_widgets.QInputDialog, "getItem", return_value=("mouse", True)
+                    ) as choose_class,
+                    patch.object(qt_widgets.QMessageBox, "exec") as skipped,
+                    patch.object(main_window.SegmentationBoxReviewDialog, "exec") as review,
+                ):
+                    for attempt in (1, 2):
+                        window.transfer_boxes_action.trigger()
+                        self.assertEqual(
+                            window.status.currentMessage(),
+                            "Saved 3 segmentation boxes to Keypoints across 2 images.",
+                        )
+                        self.assertEqual(choose_class.call_count, attempt)
+                        self.assertEqual(
+                            (poses / "frame001.txt").read_text().splitlines(),
+                            [
+                                "0 0.250000 0.300000 0.300000 0.400000 " + suffix,
+                                "0 0.750000 0.600000 0.300000 0.400000",
+                            ],
+                        )
+                        self.assertEqual(
+                            (poses / "archived.txt").read_text().strip(),
+                            "0 0.750000 0.600000 0.300000 0.400000",
+                        )
+                        entries = window.annotation_cache.all_entries()
+                        self.assertEqual([len(e["keypoints"]) for e in entries], [2, 0])
+                    skipped.assert_not_called()
+                    review.assert_not_called()
+                self.assertEqual((masks / "frame001.txt").read_text(), right + left)
+                self.assertEqual(
+                    (stored / "frame001.png").read_bytes(),
+                    Path(paths["images_to_label"], "frame001.png").read_bytes(),
+                )
+                for name in ("frame001", "archived"):
+                    preview = qt_gui.QImage(
+                        str(Path(paths["annotations_keypoints"], name + "_annotated.png"))
+                    )
+                    original = qt_gui.QImage(str(stored / (name + ".png")))
+                    self.assertEqual(preview.size(), original.size())
+                    self.assertNotEqual(
+                        preview.pixelColor(int(preview.width() * 0.6), int(preview.height() * 0.4)),
+                        original.pixelColor(0, 0),
+                    )
+
+    def test_dataset_box_transfer_keeps_drafts_and_reports_invalid_images_while_saving_others(self):
+        with TemporaryDirectory() as tmp:
+            stack, window, paths = self._open_window(
+                Path(tmp), images={"a.png": None, "b.png": None, "c.png": None}
+            )
+            with stack:
+                window.add_bbox(qt_core.QRectF(3, 4, 10, 12))
+                masks = Path(paths["labels_seg_all"])
+                poses = Path(paths["labels_all"])
+                for name in ("a", "b", "c"):
+                    (masks / (name + ".txt")).write_text("0 .1 .1 .4 .1 .4 .5\n")
+                broken = poses / "b.txt"
+                broken.write_text("0 .2 .2 .1 .1\nmalformed\n")
+                window.seg_classes = ["Mouse"]
+                with patch.object(
+                    qt_widgets.QMessageBox, "question", return_value=StandardButton.Cancel
+                ):
+                    window.transfer_boxes_action.trigger()
+                self.assertFalse((poses / "c.txt").exists())
+                with (
+                    patch.object(
+                        qt_widgets.QMessageBox, "question", return_value=StandardButton.Yes
+                    ),
+                    patch.object(qt_widgets.QMessageBox, "exec", autospec=True) as report,
+                ):
+                    window.transfer_boxes_action.trigger()
+                self.assertTrue(report.called)
+                self.assertIn("Skipped 2 images", window.status.currentMessage())
+                self.assertFalse((poses / "a.txt").exists())
+                self.assertTrue(window.bboxes)
+                self.assertEqual(broken.read_text(), "0 .2 .2 .1 .1\nmalformed\n")
+                self.assertTrue((poses / "c.txt").is_file())
+
+    def test_bulk_transfer_from_segmentation_can_cancel_between_images_without_losing_edits(self):
+        with TemporaryDirectory() as tmp:
+            stack, window, paths = self._open_window(
+                Path(tmp), images={"a.png": None, "b.png": None}
+            )
+            with stack:
+                window._switch_layer(layers.LAYER_SEGMENTATION)
+                window._add_seg_prompt(qt_core.QPointF(4.0, 5.0), positive=True)
+                for name in ("a", "b"):
+                    Path(paths["labels_seg_all"], name + ".txt").write_text("0 .1 .1 .4 .1 .4 .5\n")
+                with (
+                    patch.object(
+                        qt_widgets.QMessageBox, "question", return_value=StandardButton.Yes
+                    ),
+                    patch.object(qt_widgets.QInputDialog, "getItem", return_value=("mouse", True)),
+                    patch.object(
+                        qt_widgets.QProgressDialog, "wasCanceled", side_effect=[False, True]
+                    ),
+                ):
+                    window.transfer_boxes_action.trigger()
+                self.assertIn(
+                    "Transfer canceled. Saved 1 segmentation box", window.status.currentMessage()
+                )
+                self.assertTrue(window.seg_prompt_points)
+                self.assertTrue(window._is_segmentation_layer())
+                self.assertTrue(Path(paths["labels_all"], "a.txt").is_file())
+                self.assertFalse(Path(paths["labels_all"], "b.txt").exists())
+                self.assertFalse(Path(paths["images_all"], "b.png").exists())
+
     def test_window_buttons_do_not_take_focus_on_click(self):
         with TemporaryDirectory() as tmp:
             stack, window, _paths = self._open_window(Path(tmp))

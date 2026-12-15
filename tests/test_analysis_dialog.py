@@ -95,6 +95,49 @@ class FrameAnnotationViewTests(unittest.TestCase):
 
 
 class AnalysisDialogInputTests(unittest.TestCase):
+    def test_class_switch_uses_legacy_pose_columns_and_matching_detection(self):
+        import csv
+        from tempfile import TemporaryDirectory
+
+        from squeakpose.services.analysis import ProjectAnalysisBundle
+
+        default = ["nose", "head", "left_ear", "right_ear", "back", "tail_base"]
+        custom = ["nose", "head/upper body", "tail base", "tail tip"]
+        canonical = default + custom[1:]
+        with TemporaryDirectory() as tmp:
+            pose = Path(tmp, "run.csv")
+            keys = default + ["head_upper_body", "tail_base", "tail_tip"]
+            with pose.open("w", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(
+                    ["frame_index", "class_name", "confidence"]
+                    + [f"kp_{key}_{axis}" for key in keys for axis in ("x", "y")]
+                )
+                for cls, confidence, offset in [("mouse", 0.99, 100), ("mouse 2", 0.7, 200)]:
+                    # The old writer copied the later tail-base slot to both columns.
+                    slots = [0, 1, 2, 3, 4, 7, 6, 7, 8]
+                    writer.writerow(
+                        [0, cls, confidence] + [offset + slot for slot in slots for _ in ("x", "y")]
+                    )
+            bundle = ProjectAnalysisBundle("session.mp4", str(Path(tmp, "session.mp4")), str(pose))
+            with patch("analysis_dialog.project_analysis_bundles", return_value=(bundle,)):
+                dialog = AnalysisDialog(
+                    None,
+                    project_root=tmp,
+                    app_base_dir=tmp,
+                    layer_id="keypoints",
+                    pose_keypoints=canonical,
+                    class_keypoints={"mouse": default, "mouse 2": custom},
+                )
+            self.addCleanup(dialog.close)
+            combo = dialog.analysis_class_combo
+            combo.setCurrentIndex(combo.findData("mouse 2"))
+            points = dialog.frame_view._pose_keypoints
+            self.assertEqual([p["name"] for p in points], custom)
+            self.assertEqual([p["x"] for p in points], [200, 206, 207, 208])
+            combo.setCurrentIndex(combo.findData("mouse"))
+            self.assertEqual([p["name"] for p in dialog.frame_view._pose_keypoints], default[:-1])
+
     def test_class_selection_belongs_to_analysis(self):
         from tempfile import TemporaryDirectory
 

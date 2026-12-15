@@ -5,14 +5,17 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 from squeakpose.core import filter_image_stem_collisions
 from squeakpose.project.layers import LAYER_KEYPOINTS, LAYER_SEGMENTATION
-from squeakpose.project.safety import require_path_within_project
+from squeakpose.project.paths import ProjectPaths
+from squeakpose.project.safety import ProjectPathError, require_path_within_project
 from squeakpose.services.dataset_ops import (
     DATASET_DETECT,
     DATASET_POSE,
     DATASET_SEGMENT,
+    IMAGE_EXTENSIONS,
     dataset_export_paths,
     list_image_files,
 )
@@ -249,6 +252,66 @@ def image_stem_conflicts(image_name: str, image_directories: Iterable[str]) -> t
             ):
                 conflicting_names.add(candidate)
     return tuple(sorted(conflicting_names, key=str.casefold))
+
+
+def unlabeled_image_copies(
+    paths: ProjectPaths, *, protected_image: str = ""
+) -> dict[str, tuple[str, ...]]:
+    """Find regular image copies with no annotation anywhere in the managed dataset."""
+    image_dirs = [paths.images_to_label, paths.images_all]
+    markers = [
+        (paths.labels_all, ".txt"),
+        (paths.labels_seg_all, ".txt"),
+        (paths.depth_images, ".npy"),
+        (paths.depth_images, "_depth.json"),
+        (paths.depth_previews, "_depth.png"),
+        (paths.annotations, "_annotated.png"),
+        (paths.annotations_keypoints, "_annotated.png"),
+        (paths.annotations_segmentation, "_annotated.png"),
+    ]
+    for mode in (DATASET_POSE, DATASET_SEGMENT, DATASET_DETECT):
+        export = dataset_export_paths(paths.root, mode)
+        image_dirs.extend((export.images_train_dir, export.images_val_dir))
+        markers.extend(((export.labels_train_dir, ".txt"), (export.labels_val_dir, ".txt")))
+
+    def entries(directory: str):
+        absolute = require_path_within_project(paths.root, directory, allow_root=False)
+        current = Path(absolute)
+        while current != Path(paths.root):
+            if current.is_symlink() or current == current.parent:
+                raise ProjectPathError(f"Cannot scan a redirected dataset folder: {directory}")
+            current = current.parent
+        try:
+            scan = os.scandir(absolute)
+        except FileNotFoundError:
+            return
+        with scan:
+            yield from scan
+
+    protected = {Path(protected_image).stem.casefold()} if protected_image else set()
+    for directory, suffix in markers:
+        for entry in entries(directory):
+            name = entry.name.casefold()
+            if name.endswith(suffix):
+                protected.add(name.removesuffix(suffix))
+
+    copies: dict[str, list[str]] = {}
+    for directory in dict.fromkeys(image_dirs):
+        for entry in entries(directory):
+            name = entry.name
+            stem, ext = os.path.splitext(name)
+            if name.startswith(".") or ext.lower() not in IMAGE_EXTENSIONS:
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                protected.add(stem.casefold())
+                continue
+            copies.setdefault(name, []).append(entry.path)
+    unique, _ = filter_image_stem_collisions(copies)
+    return {
+        name: tuple(copies[name])
+        for name in sorted(unique, key=str.casefold)
+        if os.path.splitext(name)[0].casefold() not in protected
+    }
 
 
 def plan_image_deletion(

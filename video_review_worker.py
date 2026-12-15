@@ -11,6 +11,7 @@ from typing import Any, Callable, Optional
 from squeakpose.core import model_task_mismatch_message
 from squeakpose.services.prediction_serialization import (
     instance_predictions_from_payload,
+    project_prediction_classes,
     serialize_prediction_result,
     top_prediction_from_payload,
 )
@@ -209,6 +210,9 @@ def run_video_review_worker(
                             layer_id=layer_id,
                             cv2_module=cv2,
                             numpy_module=numpy_module,
+                        )
+                        payload = dict(
+                            project_prediction_classes(payload, config.get("classes") or ())
                         )
                         prediction = top_prediction_from_payload(payload, workflow=workflow)
                         prediction["detections"] = instance_predictions_from_payload(

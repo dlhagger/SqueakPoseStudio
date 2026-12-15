@@ -169,6 +169,7 @@ class ClassManagerDialog(QDialog):
         self.result_map: Optional[dict[str, list[str]]] = None
 
     def _add_class(self) -> None:
+        self._save_current_keypoints()
         seed: list[str] = []
         current = self.class_list.currentRow()
         if 0 <= current < len(self._classes):
@@ -272,8 +273,11 @@ class ClassManagerDialog(QDialog):
 
         canonical: list[str] = []
         seen: set[str] = set()
+        # Existing labels store positions in the project-wide list. Before any
+        # labels exist, only the landmarks actually assigned to a class are needed.
+        assigned = {point for points in self._kp_map.values() for point in points}
         for name in self._canonical_default:
-            if name not in seen:
+            if (self._schema_locked or name in assigned) and name not in seen:
                 canonical.append(name)
                 seen.add(name)
         for class_name in self._classes:

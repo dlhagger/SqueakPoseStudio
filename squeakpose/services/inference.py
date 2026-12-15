@@ -54,6 +54,7 @@ class InferenceJobPlan:
     total_frames: int
     fps: float
     tracking: TrackingConfig
+    class_keypoints: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     @property
     def display_name(self) -> str:
@@ -70,6 +71,7 @@ class InferenceJobPlan:
             "preview_path": self.preview_path,
             "classes": list(self.classes),
             "kp_names": list(self.keypoint_names),
+            "class_keypoints": {cls: list(names) for cls, names in self.class_keypoints},
             "device": self.device,
             "batch_size": self.batch_size,
             "total_frames": self.total_frames,
@@ -313,6 +315,7 @@ def plan_inference_run(
     pose_classes: Sequence[str] = (),
     segmentation_classes: Sequence[str] = (),
     keypoint_names: Sequence[str] = (),
+    class_keypoints: Mapping[str, Sequence[str]] | None = None,
     device: str = "cpu",
     batch_size: int = 1,
     total_frames: int = 0,
@@ -408,6 +411,11 @@ def plan_inference_run(
                 preview_path=preview_path,
                 classes=classes,
                 keypoint_names=keypoints,
+                class_keypoints=tuple(
+                    (cls, tuple(names)) for cls, names in (class_keypoints or {}).items()
+                )
+                if layer_id == LAYER_KEYPOINTS
+                else (),
                 device=str(device or "cpu"),
                 batch_size=int(batch_size),
                 total_frames=max(0, int(total_frames)),

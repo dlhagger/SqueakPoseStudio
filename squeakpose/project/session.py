@@ -496,7 +496,7 @@ def _normalize_pose_schema(
             source=f"class_keypoints.json entry '{class_name}'",
             kind="keypoint names",
         )
-        mapping[class_name] = selected or canonical[:]
+        mapping[class_name] = selected
         for keypoint_name in mapping[class_name]:
             if keypoint_name not in canonical:
                 canonical.append(keypoint_name)

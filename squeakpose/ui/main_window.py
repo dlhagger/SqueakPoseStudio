@@ -5,6 +5,7 @@ The repository-level ``squeakpose_studio.py`` remains a compatibility launcher.
 """
 
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import shutil
 import sys
 import uuid
 from dataclasses import replace
+from pathlib import Path
 from typing import List, Optional
 
 import yaml
@@ -191,8 +193,13 @@ from squeakpose.sam_models import (
     official_sam_variant,
     sam_download_target,
 )
-from squeakpose.services.annotation_save import save_annotation_transaction
+from squeakpose.services.annotation_save import AnnotationSaveRequest, save_annotation_transaction
 from squeakpose.services.dataset import export_dataset_transaction
+from squeakpose.services.dataset_box_transfer import (
+    TransferFrame,
+    find_transfer_frames,
+    transfer_frame_boxes,
+)
 from squeakpose.services.dataset_ops import (
     DATASET_POSE,
     DATASET_SEGMENT,
@@ -228,6 +235,7 @@ from squeakpose.services.image_queue import (
     plan_image_deletion,
     queue_progress,
     scan_image_queue,
+    unlabeled_image_copies,
 )
 from squeakpose.services.inference import (
     InferenceJobPlan,
@@ -1957,7 +1965,7 @@ class LabelingApp(QMainWindow):
                     if not isinstance(name, str) or not isinstance(lst, list):
                         raise ValueError("class_keypoints.json contains an invalid class entry")
                     cleaned = [str(item) for item in lst if isinstance(item, str)]
-                    if cleaned:
+                    if cleaned or not lst:
                         data[name] = cleaned
             except (OSError, UnicodeError, ValueError, TypeError) as error:
                 self._preserve_invalid_schema_file(self.class_keypoints_path, error)
@@ -1971,7 +1979,7 @@ class LabelingApp(QMainWindow):
             default_kp = getattr(self, "pose_kp_names", DEFAULT_KEYPOINT_NAMES[:])
 
         for name in known_classes:
-            if name not in data or not data[name]:
+            if name not in data:
                 data[name] = default_kp[:]
         return data
 
@@ -3935,6 +3943,18 @@ class LabelingApp(QMainWindow):
         self.inference_review_action = videos_menu.addAction("Review Inference Quality…")
         self.inference_review_action.triggered.connect(self.open_inference_quality_review)
 
+        labels_menu = menu_bar.addMenu("&Labels")
+        self.transfer_boxes_action = labels_menu.addAction(
+            "Transfer Segmentation Boxes to Keypoints…"
+        )
+        self.transfer_boxes_action.triggered.connect(self.transfer_dataset_boxes)
+        labels_menu.addSeparator()
+        self.delete_unlabeled_action = labels_menu.addAction("Delete Unlabeled Images…")
+        self.delete_unlabeled_action.setToolTip(
+            "Review and delete project images that have no saved annotations in any layer."
+        )
+        self.delete_unlabeled_action.triggered.connect(self.delete_unlabeled_images)
+
     def _refresh_openai_actions(self) -> None:
         controller = self.__dict__.get("_openai_controller")
         if controller is None:
@@ -4204,6 +4224,8 @@ class LabelingApp(QMainWindow):
             self.project_root,
             self,
             preferred_model_paths=getattr(self, "layer_model_paths", {}),
+            pose_keypoints=self.pose_kp_names,
+            class_keypoints=self.pose_class_keypoints,
         )
         dialog.exec()
 
@@ -4709,6 +4731,206 @@ class LabelingApp(QMainWindow):
         controller.bind_document(self.annotation_cache)
         controller.state = self.seg_edit_state
         return controller
+
+    def _has_unsaved_pose_for_transfer(self, label: Path) -> bool:
+        """Include partial canvas edits and parked instances, ignoring transient instance IDs."""
+        current = PoseAnnotationDocument(self.annotation_cache.snapshot())
+        for cid in range(len(self.classes)):
+            state = self._sync_pose_state_from_scene(cid)
+            if state.box is None:
+                current.delete_annotation(cid)
+            else:
+                current.apply_edit_state(state, require_complete=False)
+        saved = PoseAnnotationDocument(self._load_annotations_from_file(str(label)))
+
+        def geometry(document):
+            return sorted(
+                (
+                    self._annotation_entry_to_line(entry),
+                    tuple(kp["name"] for kp in entry["keypoints"]),
+                )
+                for entry in document.all_entries()
+            )
+
+        return geometry(current) != geometry(saved)
+
+    def _transfer_saved_frame(self, frame: TransferFrame, paths, resolve_class, progress) -> int:
+        for path in (frame.image, frame.masks, frame.pose):
+            require_path_within_project(self.project_root, str(path), allow_root=False)
+        mask_text = frame.masks.read_text(encoding="utf-8")
+        if not mask_text.strip():
+            return 0
+        if (
+            self._is_keypoints_layer()
+            and frame.image.name == os.path.basename(self.current_image_path or "")
+            and self._has_unsaved_pose_for_transfer(frame.pose)
+        ):
+            raise ValueError("Save the current keypoint edits before transferring this image.")
+        image = load_oriented_pixmap(str(frame.image))
+        if image.isNull():
+            raise ValueError("Could not open the source image.")
+
+        def review(entries, plans, assignments):
+            dialog = SegmentationBoxReviewDialog(
+                entries,
+                plans,
+                assignments,
+                str(frame.image),
+                progress,
+                allow_unpaired=True,
+                image=image,
+            )
+            try:
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    raise ValueError("Box pairing was skipped.")
+                return dialog.assignments
+            finally:
+                dialog.deleteLater()
+
+        result = transfer_frame_boxes(
+            mask_text,
+            frame.pose.read_text(encoding="utf-8") if frame.pose.exists() else "",
+            pose_classes=self.pose_classes,
+            segmentation_classes=self.seg_classes,
+            keypoint_names=self.pose_kp_names,
+            class_keypoints=[
+                self.pose_class_keypoints.get(name, self.pose_kp_names)
+                for name in self.pose_classes
+            ],
+            width=image.width(),
+            height=image.height(),
+            resolve_class=resolve_class,
+            review=review,
+        )
+        save_annotation_transaction(
+            AnnotationSaveRequest(
+                project_root=self.project_root,
+                source_image_path=str(frame.image),
+                image_output_path=os.path.join(paths.images_all, frame.image.name),
+                label_output_path=str(frame.pose),
+                overlay_output_path=os.path.join(
+                    paths.annotations_keypoints, f"{frame.image.stem}_annotated.png"
+                ),
+                label_text=result.text,
+            ),
+            render_overlay=lambda path: self._render_annotation_overlay(
+                image, path, result.entries, segmentation=False
+            ),
+        )
+        return result.count
+
+    def transfer_dataset_boxes(self):
+        title = "Transfer Segmentation Boxes to Keypoints"
+        if self._instance_operation_busy():
+            self.update_status_bar("Finish the current operation before transferring boxes.")
+            return
+        paths = replace(
+            ProjectPaths.from_root(self.project_root),
+            images_to_label=self.image_dir_queue,
+            labels_all=self.pose_label_dir,
+            labels_seg_all=self.seg_label_dir,
+        )
+        try:
+            frames, issues = find_transfer_frames(paths)
+        except (OSError, ProjectPathError) as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return
+        if not frames:
+            if issues:
+                QMessageBox.warning(self, title, "\n".join(issues))
+            else:
+                QMessageBox.information(
+                    self, title, "No saved segmentation labels were found in this project."
+                )
+            return
+        if not self.pose_classes:
+            QMessageBox.information(self, title, "Define a class in the Keypoints layer first.")
+            return
+        if (
+            QMessageBox.question(
+                self,
+                title,
+                f"Transfer saved mask boxes across {len(frames)} project image{'s' if len(frames) != 1 else ''}?\n\n"
+                "Matching boxes will be updated, and existing keypoints will be kept. "
+                "New boxes will have no placed keypoints. Each image, keypoint label, and preview will be saved.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        progress = QProgressDialog("Transferring boxes…", "Cancel", 0, len(frames), self)
+        progress.setWindowTitle(title)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        class_map = {}
+
+        def resolve_class(name):
+            if name not in class_map:
+                matches = [
+                    i
+                    for i, target in enumerate(self.pose_classes)
+                    if target.strip().casefold() == name.strip().casefold()
+                ]
+                if len(matches) == 1:
+                    class_map[name] = matches[0]
+                else:
+                    chosen, ok = QInputDialog.getItem(
+                        progress,
+                        title,
+                        f"Which keypoint class should receive boxes from ‘{name}’ for this label set?",
+                        self.pose_classes,
+                        0,
+                        False,
+                    )
+                    class_map[name] = self.pose_classes.index(chosen) if ok else -1
+            return class_map[name]
+
+        saved = boxes = 0
+        current_saved = canceled = False
+        try:
+            for index, frame in enumerate(frames):
+                progress.setLabelText(frame.image.name)
+                progress.setValue(index)
+                if progress.wasCanceled():
+                    canceled = True
+                    break
+                try:
+                    count = self._transfer_saved_frame(frame, paths, resolve_class, progress)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    issues.append(f"{frame.image.name} — {exc}")
+                    continue
+                if count:
+                    saved += 1
+                    boxes += count
+                    current_saved |= frame.image.name == os.path.basename(
+                        self.current_image_path or ""
+                    )
+        finally:
+            progress.close()
+            progress.deleteLater()
+        if current_saved:
+            if self._is_keypoints_layer():
+                self.load_image()
+            else:
+                self._refresh_reference_layer_overlay()
+        if saved and self._is_keypoints_layer():
+            self._schema_locked = True
+        self._update_progress_label()
+        summary = (
+            f"Saved {boxes} segmentation box{'es' if boxes != 1 else ''} to Keypoints "
+            f"across {saved} image{'s' if saved != 1 else ''}."
+        )
+        if canceled:
+            summary = "Transfer canceled. " + summary
+        if issues:
+            summary += f" Skipped {len(issues)} image{'s' if len(issues) != 1 else ''}."
+            report = QMessageBox(QMessageBox.Icon.Warning, title, summary, parent=self)
+            report.setDetailedText("\n".join(issues))
+            report.exec()
+        else:
+            QMessageBox.information(self, title, summary)
+        self.update_status_bar(summary)
 
     def _segmentation_box_transfer_plans(self):
         if not self._is_keypoints_layer():
@@ -5221,6 +5443,11 @@ class LabelingApp(QMainWindow):
             bg.drawPixmap(0, 0, render_w, render_h, base_pix)
             bg.end()
 
+        return self._render_annotation_overlay(
+            pm, out_path, self.annotation_cache.all_entries(), segmentation=self._is_seg_workflow()
+        )
+
+    def _render_annotation_overlay(self, pm, out_path, entries, *, segmentation: bool) -> bool:
         painter = QPainter(pm)
         colors = [
             Qt.GlobalColor.cyan,
@@ -5230,14 +5457,14 @@ class LabelingApp(QMainWindow):
             Qt.GlobalColor.red,
         ]
         try:
-            for idx, entry in enumerate(self.annotation_cache.all_entries()):
+            for idx, entry in enumerate(entries):
                 cid = int(entry["class_id"])
                 color = colors[idx % len(colors)]
                 pen = QPen(color)
                 pen.setWidth(2)
                 pen.setCosmetic(True)
                 painter.setPen(pen)
-                if self._is_seg_workflow():
+                if segmentation:
                     seg = entry.get("segments", [])
                     if len(seg) < 3:
                         continue
@@ -5644,6 +5871,100 @@ class LabelingApp(QMainWindow):
         elif removed:
             self.update_status_bar(f"Deleted '{file_name}'.")
 
+    def _unlabeled_image_candidates(self) -> dict[str, tuple[str, ...]]:
+        protect_current = (
+            self.annotation_cache.all_entries()
+            or self.bboxes
+            or self.kps
+            or self.seg_prompt_points
+            or self.seg_preview_points
+            or self.seg_brush_active
+            or self._instance_operation_busy()
+        )
+        paths = replace(
+            ProjectPaths.from_root(self.project_root),
+            images_to_label=self.image_dir_queue,
+            labels_all=self.pose_label_dir,
+        )
+        return unlabeled_image_copies(
+            paths, protected_image=self.current_image_path if protect_current else ""
+        )
+
+    def delete_unlabeled_images(self):
+        if self._analysis_read_only:
+            return
+        title = "Delete Unlabeled Images"
+        try:
+            candidates = self._unlabeled_image_candidates()
+        except (OSError, ProjectPathError) as exc:
+            QMessageBox.warning(self, title, f"Could not check the project images.\n\n{exc}")
+            return
+        if not candidates:
+            QMessageBox.information(self, title, "There are no unlabeled images to delete.")
+            return
+
+        count = len(candidates)
+        file_count = sum(len(copies) for copies in candidates.values())
+        confirm = QMessageBox(self)
+        confirm.setIcon(QMessageBox.Icon.Warning)
+        confirm.setWindowTitle(title)
+        confirm.setText(f"Permanently delete {count} unlabeled image{'s' if count != 1 else ''}?")
+        confirm.setInformativeText(
+            f"This removes {file_count} image file{'s' if file_count != 1 else ''} across the "
+            "labeling queue, stored images, and dataset exports. Images with labels in any "
+            "layer, including empty label files, are kept. Show Details to review the files."
+        )
+        confirm.setDetailedText(
+            "\n".join(
+                os.path.relpath(path, self.project_root)
+                for copies in candidates.values()
+                for path in copies
+            )
+        )
+        confirm.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel
+        )
+        confirm.button(QMessageBox.StandardButton.Yes).setText("Delete")
+        confirm.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if confirm.exec() != QMessageBox.StandardButton.Yes or self._analysis_read_only:
+            return
+
+        # Labels and copies can arrive while the confirmation dialog is open.
+        try:
+            eligible = self._unlabeled_image_candidates()
+        except (OSError, ProjectPathError) as exc:
+            QMessageBox.warning(self, title, f"Could not recheck the project images.\n\n{exc}")
+            return
+        deleted = skipped = 0
+        errors = []
+        for name, copies in candidates.items():
+            if eligible.get(name) != copies:
+                skipped += 1
+                continue
+            try:
+                targets = [
+                    require_path_within_project(self.project_root, path, allow_root=False)
+                    for path in copies
+                ]
+                _remove_files_transactionally(targets)
+            except (OSError, ProjectPathError) as exc:
+                errors.append(f"{name}: {exc}")
+            else:
+                deleted += 1
+
+        if self.current_image_path and os.path.isfile(self.current_image_path):
+            self.refresh_image_list()  # keep the current canvas and its unsaved edits
+        else:
+            self._reload_after_current_image_delete()
+        summary = f"Deleted {deleted} unlabeled image{'s' if deleted != 1 else ''}."
+        if skipped:
+            summary += f" Skipped {skipped} after rechecking the project."
+        self.update_status_bar(summary)
+        if errors:
+            QMessageBox.warning(
+                self, title, summary + "\n\nCould not delete:\n" + "\n".join(errors[:8])
+            )
+
     # ---------- Prediction ----------
 
     def _prediction_controller_busy_changed(self, busy: bool) -> None:
@@ -5977,6 +6298,7 @@ class LabelingApp(QMainWindow):
                     pose_classes=self.pose_classes,
                     segmentation_classes=self.seg_classes,
                     keypoint_names=self.pose_kp_names,
+                    class_keypoints=self.pose_class_keypoints,
                     device=str(getattr(self, "_device", "cpu")),
                     batch_size=dialog.batch_size,
                     total_frames=metadata.total_frames,
@@ -6788,8 +7110,9 @@ class LabelingApp(QMainWindow):
         self.update_status_bar("Segmentation classes updated.")
 
     def _template_path_for_class(self, class_name: str) -> str:
-        safe = re.sub(r"[^a-zA-Z0-9_-]", "_", class_name)
-        return os.path.join(self.template_dir, f"{safe}.json")
+        safe = re.sub(r"[^a-zA-Z0-9_-]", "_", class_name)[:80]
+        digest = hashlib.sha256(class_name.encode("utf-8")).hexdigest()[:16]
+        return os.path.join(self.template_dir, f"{safe}.{digest}.json")
 
     def save_template_for_current_class(self):
         if self._is_seg_workflow():
@@ -6831,6 +7154,9 @@ class LabelingApp(QMainWindow):
             return
         class_name = self.class_selector.currentText()
         path = self._template_path_for_class(class_name)
+        if not os.path.isfile(path):
+            legacy_name = re.sub(r"[^a-zA-Z0-9_-]", "_", class_name)
+            path = os.path.join(self.template_dir, f"{legacy_name}.json")
         if not os.path.exists(path):
             QMessageBox.warning(
                 self, "Template missing", f"No template found for {class_name}.\nSave one first."
@@ -6840,6 +7166,13 @@ class LabelingApp(QMainWindow):
             data = read_json_file(path, max_bytes=4 * 1024 * 1024, require_object=True)
         except Exception as e:
             QMessageBox.warning(self, "Template error", f"Failed to load template:\n{e}")
+            return
+        if data.get("class") != class_name:
+            QMessageBox.warning(
+                self,
+                "Template mismatch",
+                f"Save a template for {class_name}. The stored template belongs to another class.",
+            )
             return
 
         cid = self.class_selector.currentIndex()
@@ -8052,6 +8385,8 @@ class LabelingApp(QMainWindow):
             project_root=plan.project_root,
             app_base_dir=plan.app_base_dir,
             layer_id=plan.layer_id,
+            pose_keypoints=self.pose_kp_names,
+            class_keypoints=self.pose_class_keypoints,
         )
         dlg.setWindowModality(Qt.WindowModality.NonModal)
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -8096,6 +8431,8 @@ class LabelingApp(QMainWindow):
             for action_name in (
                 "open_project_action",
                 "close_project_action",
+                "delete_unlabeled_action",
+                "transfer_boxes_action",
                 "manage_videos_action",
                 "add_videos_action",
             ):
@@ -8118,6 +8455,8 @@ class LabelingApp(QMainWindow):
         for action_name in (
             "open_project_action",
             "close_project_action",
+            "delete_unlabeled_action",
+            "transfer_boxes_action",
             "manage_videos_action",
             "add_videos_action",
         ):

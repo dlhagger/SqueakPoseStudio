@@ -172,6 +172,10 @@ class VideoReviewDialog(QDialog):
             for candidate in dict.fromkeys(ordered_layers)
             if self.model_paths.get(candidate)
         ]
+        self._review_class_order = {
+            layer: list(self.layer_schemas.get(layer, {}).get("classes", ()))
+            for layer in self.review_layers
+        }
         if self.review_layers and self.layer_id not in self.review_layers:
             self.layer_id = self.review_layers[0]
             self.workflow = layer_definition(self.layer_id).worker_mode
@@ -560,6 +564,12 @@ class VideoReviewDialog(QDialog):
                 require_object=True,
             )
             active_layer = getattr(self, "layer_id", getattr(self, "workflow", WORKFLOW_POSE))
+            class_order = getattr(self, "_review_class_order", {})
+            saved_order = (data.get("meta") or {}).get("class_order")
+            if saved_order is None and any(len(names) > 1 for names in class_order.values()):
+                return False
+            if saved_order is not None and saved_order != class_order:
+                return False
             decision = decide_video_review_cache(
                 data,
                 current_video=self._video_signature(),
@@ -607,7 +617,10 @@ class VideoReviewDialog(QDialog):
             return
         if not fp:
             return
-        data = build_video_review_cache_payload(meta, self.preds_by_layer)
+        class_order = getattr(self, "_review_class_order", {})
+        data = build_video_review_cache_payload(
+            {**meta, "class_order": class_order}, self.preds_by_layer
+        )
         try:
             serialized = json.dumps(data)
             if len(serialized.encode("utf-8")) > MAX_VIDEO_CACHE_BYTES:
@@ -877,6 +890,7 @@ class VideoReviewDialog(QDialog):
             device=self.device,
             settings=self._review_settings,
         )
+        config["classes"] = list(self.layer_schemas.get(layer_id, {}).get("classes", ()))
 
         config_dir = os.path.join(self.project_root, "logs")
         try:

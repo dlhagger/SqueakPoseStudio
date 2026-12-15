@@ -179,6 +179,28 @@ def _streamed_predictions(events):
 
 
 class PredictionOpsTests(unittest.TestCase):
+    def test_labeler_and_video_review_use_project_class_ids_for_reordered_model(self):
+        from squeakpose.services.prediction import plan_prediction_application
+
+        result = _Result(boxes=_Boxes(xyxy=[[0, 0, 8, 6]], conf=[0.9], cls=[0]))
+        result.names = {0: "mouse 2", 1: "mouse"}
+        classes = ["mouse", "mouse 2"]
+        plan = plan_prediction_application(
+            serialize_prediction_result(result, workflow="pose"),
+            expected_layer="keypoints",
+            class_names=classes,
+        )
+        self.assertEqual(plan.pose[0].class_id, 1)
+        events = []
+        status = run_video_review_worker(
+            {"model_path": "pose.pt", "video_path": "input.mp4", "classes": classes, "end": 0},
+            model_factory=lambda _: _VideoReviewModel([result]),
+            cv2_module=_FakeCv2(["frame"]),
+            event_writer=events.append,
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(_streamed_predictions(events)["0"]["detections"][0]["cls"], 1)
+
     def test_root_compatibility_exports_preserve_function_identity(self):
         public_names = (
             "best_predictions_by_class_from_payload",

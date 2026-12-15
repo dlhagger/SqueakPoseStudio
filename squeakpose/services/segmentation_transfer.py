@@ -110,7 +110,12 @@ def _maximum_assignment(scores: Sequence[Sequence[float]]) -> tuple[int, ...]:
     return tuple(result)
 
 
-def _assignment_margin(scores: Sequence[Sequence[float]], assignments: Sequence[int]) -> float:
+def _assignment_margin(
+    scores: Sequence[Sequence[float]],
+    assignments: Sequence[int],
+    *,
+    paired_rows: Sequence[int] | None = None,
+) -> float:
     """Score lost by the best alternative pairing, via shortest alternating cycles."""
     count = len(scores)
     costs = [
@@ -127,7 +132,7 @@ def _assignment_margin(scores: Sequence[Sequence[float]], assignments: Sequence[
     return min(
         (
             costs[row][other] + distances[other][row]
-            for row in range(count)
+            for row in (range(count) if paired_rows is None else paired_rows)
             for other in range(count)
             if row != other
         ),
@@ -136,7 +141,10 @@ def _assignment_margin(scores: Sequence[Sequence[float]], assignments: Sequence[
 
 
 def plan_box_assignments(
-    entries: Sequence[Mapping[str, Any]], plans: Sequence[SegmentationBoxTransferPlan]
+    entries: Sequence[Mapping[str, Any]],
+    plans: Sequence[SegmentationBoxTransferPlan],
+    *,
+    allow_unpaired: bool = False,
 ) -> BoxAssignmentPlan:
     """Associate same-image geometry, independent of instance IDs or labeling order.
 
@@ -145,7 +153,7 @@ def plan_box_assignments(
     Box overlap and proximity provide fallback evidence for drafts without points.
     A global assignment prevents reusing a mask or a greedy local pairing.
     """
-    if len(entries) != len(plans) or not entries:
+    if not entries or not plans or (len(entries) != len(plans) and not allow_unpaired):
         raise SegmentationBoxUnavailableError(
             f"There are {len(entries)} keypoint instances and {len(plans)} saved masks. "
             "Replacing all boxes requires equal counts. Add/delete instances first, or create instances from masks."
@@ -197,14 +205,24 @@ def plan_box_assignments(
             row_support.append(coverage > 0.0 or iou > 0.05)
         scores.append(row_scores)
         supported.append(row_support)
+    # Zero-weight padding lets surplus masks become new boxes and surplus poses
+    # retain their current boxes. Dummy-to-dummy ties carry no geometric evidence.
+    size = max(len(entries), len(plans))
+    for row_scores in scores:
+        row_scores.extend([0.0] * (size - len(plans)))
+    scores.extend([[0.0] * size for _ in range(size - len(entries))])
     assignments = _maximum_assignment(scores)
+    paired = [row for row in range(len(entries)) if assignments[row] < len(plans)]
     # Judge the complete one-to-one solution, not individual row ties: one clearly
     # located object can resolve the remaining object's assignment automatically.
     requires_review = (
-        any(not supported[row][column] for row, column in enumerate(assignments))
-        or _assignment_margin(scores, assignments) < 0.25
+        any(not supported[row][assignments[row]] for row in paired)
+        or _assignment_margin(scores, assignments, paired_rows=paired) < 0.25
     )
-    return BoxAssignmentPlan(assignments, requires_review)
+    return BoxAssignmentPlan(
+        tuple(col if col < len(plans) else -1 for col in assignments[: len(entries)]),
+        requires_review,
+    )
 
 
 def suggest_box_assignments(

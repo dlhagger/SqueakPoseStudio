@@ -198,6 +198,26 @@ writes its active-layer labels, copies the image into `images_all/`, and
 renders an overlay into `annotations/`. These outputs are staged and committed
 together, so a failed save does not replace an existing annotation.
 
+Use **Labels → Delete Unlabeled Images…** in the menu bar to clean up the project.
+The confirmation shows how many images qualify. **Show Details** lists their
+queue, stored, and exported train/validation copies before permanent deletion.
+An image is kept if any layer has a saved label, depth output, or annotation
+preview. Empty label files also protect intentional background examples.
+The current image is kept while it has annotation edits in progress.
+
+Choose **Labels → Transfer Segmentation Boxes to Keypoints…** to process the
+whole project's saved segmentation labels, including images outside the current
+browser filter. Each mask supplies a tight box. SqueakPose matches classes by
+name and asks once per source class when you need to choose a destination.
+Existing keypoints keep their coordinates and visibility. When several animals
+could match a box, you can review the pairing or skip that image.
+
+The command saves each image in `images_all/`, its keypoint label in
+`labels_all/`, and a preview in `annotations/keypoints/`. New boxes open with
+unplaced keypoints. Pose export marks any points still missing as invisible.
+Canceling keeps the images
+already saved. The completion dialog lists any images that need attention.
+
 ### Labeling multiple instances
 
 The same workflow supports mice, marbles, or any other project class.

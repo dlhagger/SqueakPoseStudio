@@ -13,6 +13,21 @@ from squeakpose.ui.class_manager import AddClassDialog, ClassManagerDialog
 
 
 class ClassManagerDialogTests(unittest.TestCase):
+    def test_unused_landmark_slots_are_preserved_only_for_locked_labels(self):
+        for locked, canonical in [
+            (False, ["nose", "tail tip"]),
+            (True, ["nose", "head", "tail tip"]),
+        ]:
+            dialog = ClassManagerDialog(
+                ["mouse"],
+                {"mouse": ["nose", "tail tip"]},
+                ["nose", "head", "tail tip"],
+                schema_locked=locked,
+            )
+            dialog._on_accept()
+            self.assertEqual(dialog.get_results()[1], canonical)
+            dialog.close()
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(["class-manager-test"])

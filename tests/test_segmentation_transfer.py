@@ -1,6 +1,7 @@
 import unittest
 
 from squeakpose.annotation.documents import PoseAnnotationDocument, SegmentationAnnotationDocument
+from squeakpose.services.dataset_box_transfer import transfer_frame_boxes
 from squeakpose.services.frame_annotations import (
     SegmentationBoxUnavailableError,
     plan_segmentation_box_transfers,
@@ -119,6 +120,55 @@ class SegmentationTransferTests(unittest.TestCase):
         # No distinguishing geometry at all requires review, rather than row-order guessing.
         entries[0]["keypoints"] = []
         self.assertTrue(plan_box_assignments(entries, plans).requires_review)
+
+    def test_bulk_transfer_preserves_surplus_poses_and_maps_differently_ordered_classes(self):
+        existing = "0 .8 .8 .2 .2 .81 .82 1\n1 .2 .2 .2 .2 .21 .22 2\n0 .2 .2 .2 .2 .23 .24 2\n"
+        masks = "1 .1 .1 .4 .1 .4 .4\n0 .1 .1 .5 .1 .5 .5\n"
+        result = transfer_frame_boxes(
+            masks,
+            existing,
+            pose_classes=["rat", "mouse"],
+            segmentation_classes=["mouse", "rat"],
+            keypoint_names=["nose"],
+            class_keypoints=[["nose"], ["nose"]],
+            width=100,
+            height=100,
+            resolve_class=["rat", "mouse"].index,
+            review=lambda *_: self.fail("unexpected review"),
+        )
+        self.assertEqual(
+            result.text.splitlines(),
+            [
+                "0 .8 .8 .2 .2 .81 .82 1",
+                "1 0.300000 0.300000 0.400000 0.400000 .21 .22 2",
+                "0 0.250000 0.250000 0.300000 0.300000 .23 .24 2",
+            ],
+        )
+
+    def test_bulk_review_can_keep_an_unrelated_pose_and_create_a_box_for_a_new_animal(self):
+        existing = "0 .2 .2 .1 .1 .21 .22 2"
+        masks = "0 .7 .7 .9 .7 .9 .9"
+
+        def review(entries, plans, assignments):
+            self.assertEqual(assignments, (0,))
+            return (-1,)
+
+        result = transfer_frame_boxes(
+            masks,
+            existing,
+            pose_classes=["mouse"],
+            segmentation_classes=["mouse"],
+            keypoint_names=["nose"],
+            class_keypoints=[["nose"]],
+            width=100,
+            height=100,
+            resolve_class=["mouse"].index,
+            review=review,
+        )
+        self.assertEqual(
+            result.text.splitlines(), [existing, "0 0.800000 0.800000 0.200000 0.200000"]
+        )
+        self.assertEqual(result.count, 1)
 
     def test_global_assignment_and_confidence_agree_with_brute_force(self):
         import itertools

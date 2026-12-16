@@ -78,7 +78,15 @@ def packet_index(path: str) -> dict:
             raise ValueError("This file contains no video stream.")
         stream = container.streams.video[0]
         codec = stream.codec_context.codec.name
-        if codec not in {
+        formats = set(container.format.name.split(","))
+        # In MP4/MOV, PyAV identifies mp4v samples by the decoder name "mpeg4".
+        # Other MPEG-4 Part 2 layouts can pack multiple pictures into one packet.
+        mp4v = (
+            codec == "mpeg4"
+            and not formats.isdisjoint({"mov", "mp4"})
+            and stream.codec_context.codec_tag.lower() == "mp4v"
+        )
+        supported_codec = mp4v or codec in {
             "h264",
             "hevc",
             "av1",
@@ -87,12 +95,12 @@ def packet_index(path: str) -> dict:
             "mjpeg",
             "vp8",
             "vp9",
-        } or not any(
-            name in container.format.name for name in ("mov", "mp4", "matroska", "webm", "avi")
-        ):
+        }
+        if not supported_codec or formats.isdisjoint({"mov", "mp4", "matroska", "webm", "avi"}):
             raise ValueError(
-                "Fast frame indexing is not supported for this video format. "
-                "Use an MP4 or MKV with H.264, HEVC, AV1, VP8/9, MJPEG, or FFV1 video."
+                f"Fast frame indexing is not supported for this video format ({codec}). "
+                "Use MP4/MOV, MKV/WebM, or AVI with H.264, HEVC, AV1, VP8/9, MJPEG, or FFV1. "
+                "MP4/MOV also supports MPEG-4 Part 2 (mp4v)."
             )
         base = stream.time_base
         if not base:

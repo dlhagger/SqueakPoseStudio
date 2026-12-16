@@ -196,7 +196,8 @@ handoff, not a built-in upload or import feature.
   It does not train a behavior classifier, merge labels into inference CSVs, or
   import external annotation exports.
 - Supported fast-indexing paths cover MP4/MOV, MKV/WebM, and AVI with supported
-  codecs including H.264, HEVC, AV1, VP8/9, MJPEG, and FFV1. Unsupported or
+  codecs including H.264, HEVC, AV1, VP8/9, MJPEG, and FFV1. MP4/MOV also
+  supports MPEG-4 Part 2 (`mp4v`). Unsupported or
   ambiguous frame layouts produce an error rather than guessed frame numbers.
   Keep the assigned source recording unchanged and report opening errors to the
   coordinator before substituting a re-encoded video.

@@ -22,7 +22,7 @@ from squeakpose.services.behavior_video import BehaviorVideoReader, index_video
 from squeakpose.ui.behavior_labeler import BehaviorLabelerDialog
 
 
-def make_video(path, *, hevc=False, start_pts=0):
+def make_video(path, *, codec="ffv1", start_pts=0):
     # Keep PyAV out of the test runner too: it already imports OpenCV via the UI.
     subprocess.run(
         [
@@ -34,12 +34,14 @@ def make_video(path, *, hevc=False, start_pts=0):
             import av
             import numpy as np
             with av.open(sys.argv[1], "w") as output:
-                hevc = sys.argv[2] == "hevc"
-                stream = output.add_stream("libx265" if hevc else "ffv1", rate=25)
-                if hevc:
+                codec = sys.argv[2]
+                stream = output.add_stream(codec, rate=25)
+                if codec == "libx265":
                     stream.options = {"x265-params": "bframes=4:b-adapt=0:keyint=240:scenecut=0:log-level=error:pools=none"}
+                elif codec == "mpeg4":
+                    stream.codec_context.max_b_frames = 2
                 stream.width, stream.height = 96, 64
-                stream.pix_fmt = "yuv420p" if hevc else "bgr0"
+                stream.pix_fmt = "bgr0" if codec == "ffv1" else "yuv420p"
                 stream.time_base = Fraction(1, 1000)
                 stream.codec_context.time_base = Fraction(1, 1000)
                 for number, pts in enumerate((0, 40, 120, 160, 280, 320, 400, 440)):
@@ -50,12 +52,14 @@ def make_video(path, *, hevc=False, start_pts=0):
                         output.mux(packet)
                 for packet in stream.encode():
                     output.mux(packet)
-            if hevc:
+            if codec in ("libx265", "mpeg4"):
                 with av.open(sys.argv[1]) as check:
+                    if codec == "mpeg4":
+                        assert check.streams.video[0].codec_context.codec_tag == "mp4v"
                     assert any(frame.pict_type == 3 for frame in check.decode(video=0))
         """),
             str(path),
-            "hevc" if hevc else "ffv1",
+            codec,
             str(start_pts),
         ],
         check=True,
@@ -85,7 +89,7 @@ class BehaviorVideoTests(unittest.TestCase):
     def test_truncated_mp4_rejected_before_hashing_or_decoding(self):
         with TemporaryDirectory() as root:
             path = Path(root, "incomplete.mp4")
-            make_video(path, hevc=True)
+            make_video(path, codec="libx265")
             content = path.read_bytes()
             offset = 0
             while offset + 8 <= len(content):
@@ -121,7 +125,7 @@ class BehaviorVideoTests(unittest.TestCase):
     def test_hevc_b_frames_seek_in_presentation_order(self):
         with TemporaryDirectory() as root:
             path = Path(root, "source.mp4")
-            make_video(path, hevc=True)
+            make_video(path, codec="libx265")
             index = index_video(str(path), project_root=root)
             self.assertEqual(index.source.frame_count, 8)
             self.assertAlmostEqual(index.source.seconds(index.pts[2]), 0.12)

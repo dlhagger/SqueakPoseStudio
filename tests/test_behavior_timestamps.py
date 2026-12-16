@@ -98,7 +98,7 @@ class TimestampVideoTests(unittest.TestCase):
     def test_hevc_time_seeks_match_original_frame_timestamps(self):
         with TemporaryDirectory() as root:
             path = Path(root, "video.mp4")
-            make_video(path, hevc=True)
+            make_video(path, codec="libx265")
             index = open_behavior_video(str(path))
             reader = BehaviorVideoReader(index)
             try:

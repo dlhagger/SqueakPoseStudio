@@ -27,10 +27,14 @@ from tests.test_behavior_labels import sample_interval
 class FrameLookupTests(unittest.TestCase):
     def test_packet_lookup_matches_decoded_frames_for_vfr_and_b_frames(self):
         with TemporaryDirectory() as root:
-            for hevc in (False, True):
-                with self.subTest(hevc=hevc):
-                    path = Path(root, "bframes.mp4" if hevc else "vfr.mkv")
-                    make_video(path, hevc=hevc)
+            for codec, name in (
+                ("ffv1", "vfr.mkv"),
+                ("libx265", "hevc.mp4"),
+                ("mpeg4", "mp4v.mp4"),
+            ):
+                with self.subTest(codec=codec):
+                    path = Path(root, name)
+                    make_video(path, codec=codec)
                     actual = open_frame_video(str(path), project_root=root)
                     decoded = index_video(str(path))
                     self.assertEqual(actual.pts, decoded.pts)
@@ -62,7 +66,7 @@ class FrameLookupTests(unittest.TestCase):
     def test_packet_lookup_does_not_decode_images(self):
         with TemporaryDirectory() as root:
             path = Path(root, "source.mp4")
-            make_video(path, hevc=True)
+            make_video(path, codec="libx265")
             result = subprocess.run(
                 [
                     sys.executable,

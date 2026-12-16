@@ -645,7 +645,8 @@ no persistent frame cache is read or written. Saved behavior labels remain separ
 Images are decoded on demand for playback and seeking.
 The reader verifies the displayed frame's timestamp against the lookup. This fast
 path supports MP4/MOV, MKV/WebM, and AVI with the supported frame-packet codecs
-(H.264, HEVC, AV1, VP8/9, MJPEG, FFV1). Unsupported or ambiguous layouts report an
+(H.264, HEVC, AV1, VP8/9, MJPEG, FFV1). MP4/MOV also supports MPEG-4 Part 2
+(`mp4v`). Unsupported or ambiguous layouts report an
 error rather than guessing frame numbers from time × FPS. Incomplete MP4 copies
 are rejected before indexing. Playback is silent.
 

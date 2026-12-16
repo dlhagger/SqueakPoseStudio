@@ -4,6 +4,7 @@ import signal
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -234,6 +235,51 @@ class InferenceOpsTests(unittest.TestCase):
             self.assertEqual(mouse2["kp_tail_base_x"], "")
             self.assertEqual(mouse2["kp_tail_base__2_x"], "3")
             self.assertEqual(mouse2["kp_tail_base__2__2_x"], "4")
+
+    def test_pose_worker_rejects_mismatched_landmarks_before_publishing_rows(self):
+        for count, declared, empty in (
+            (2, False, False),
+            (6, False, False),
+            (2, True, False),
+            (6, False, True),
+        ):
+            with (
+                self.subTest(count=count, declared=declared, empty=empty),
+                TemporaryDirectory() as tmp,
+            ):
+                if empty:
+                    result = _Result(
+                        boxes=_Boxes(), keypoints=SimpleNamespace(data=np.empty((0, count, 3)))
+                    )
+                else:
+                    result = _Result(
+                        boxes=_Boxes(xyxy=[[0, 0, 10, 10]], cls=[0]),
+                        keypoints=_Keypoints([[[1, 2, 0.9]] * count]),
+                    )
+                model = _PoseModel([result])
+                if declared:
+                    model.model = SimpleNamespace(kpt_shape=[count, 3])
+                output = Path(tmp, "pose.csv")
+                events = []
+                code = run_inference_worker(
+                    {
+                        "mode": "pose",
+                        "model_path": "model.pt",
+                        "video_path": "video.mp4",
+                        "csv_path": str(output),
+                        "classes": ["mouse"],
+                        "kp_names": ["nose", "head", "back", "tail"],
+                    },
+                    model_factory=lambda _: model,
+                    cv2_module=_FakeCv2(["frame"]),
+                    event_writer=events.append,
+                )
+                self.assertEqual(code, 1)
+                self.assertIn(f"outputs {count} keypoints", events[-1]["error_message"])
+                self.assertEqual(events[-1]["rows_written"], 0)
+                if declared:
+                    self.assertFalse(output.exists())
+                    self.assertFalse(model.calls)
 
     def test_root_compatibility_exports_preserve_identity(self):
         public_names = (

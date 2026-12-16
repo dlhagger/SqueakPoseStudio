@@ -775,6 +775,9 @@ class StudioVideoReviewTests(unittest.TestCase):
                 def _schema_is_locked(self):
                     return False
 
+                def _confirm_schema_reload(self):
+                    return True
+
             app = SchemaDummy()
             app.classes = ["mouse"]
             app.kp_names = ["nose"]
@@ -837,6 +840,9 @@ class StudioVideoReviewTests(unittest.TestCase):
                 active_layer = "keypoints"
                 _persist_active_layer_state = LabelingApp._persist_active_layer_state
                 _fit_class_selector_to_items = LabelingApp._fit_class_selector_to_items
+
+                def _confirm_schema_reload(self):
+                    return True
 
                 def _schema_is_locked(self):
                     return False

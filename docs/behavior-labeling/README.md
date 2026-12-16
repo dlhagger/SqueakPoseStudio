@@ -110,9 +110,12 @@ drag a selected interval's timeline edges, or use **Split at Playhead**.
 **New / Clear** returns to creating a new interval. **Undo** and **Redo** save
 their changes too.
 
-The current tool allows only one behavior per animal at a given frame.
-Overlapping intervals for the same animal are rejected. Agree on how to handle
-simultaneous behaviors before beginning a study.
+To record simultaneous behaviors, add a separate interval for each behavior on
+the same animal. For example, **Rearing** can span frames 100–150 and **Turning**
+can span frames 120–130. Each appears on its own timeline row. Click or drag the
+colored interval in the row you want to change. Bouts of the same behavior can
+touch at a boundary. Each frame can belong to only one such bout per animal.
+Legacy **Other** and **Unscorable** intervals remain exclusive for that animal.
 
 ### Edit the behavior list
 
@@ -147,6 +150,9 @@ playback position. Keep a backup of your project folder.
 Use **Export JSON…** to submit the complete annotation record. **Export CSV…**
 provides one row per interval for inspection and downstream analysis. Export to
 a separate submission folder, outside the managed `behavior labels` directory.
+An overlap appears as two rows with intersecting frame ranges. Both count toward
+their respective behavior durations. To calculate the time an animal spent in
+any labeled behavior, merge its overlapping time ranges before summing durations.
 Keep the original project files so you can resume editing.
 
 For example, a study could collect:

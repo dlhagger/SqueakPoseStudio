@@ -13,6 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -255,8 +256,8 @@ class BehaviorLabelerTests(unittest.TestCase):
         self.warnings.stop()
         self.temp.cleanup()
 
-    def add_interval(self, start=1, end=2):
-        self.dialog.behavior.setCurrentIndex(1)
+    def add_interval(self, start=1, end=2, behavior=1):
+        self.dialog.behavior.setCurrentIndex(behavior)
         self.dialog.seek(start)
         self.dialog._mark_start()
         self.dialog.seek(end)
@@ -309,6 +310,56 @@ class BehaviorLabelerTests(unittest.TestCase):
         self.assertEqual(self.dialog.document.intervals, [])
         self.dialog._undo()
         self.assertEqual(len(self.dialog.document.intervals), 1)
+
+    def test_overlapping_timeline_rows_select_and_resize_independently(self):
+        self.add_interval(1, 4, behavior=0)
+        self.add_interval(2, 5, behavior=1)
+        self.dialog._video_ready(self.index)
+        first, second = self.dialog.document.intervals
+        self.dialog.show()
+        self.app.processEvents()
+        timeline = self.dialog.timeline
+        rects = {interval.id: rect for rect, interval in timeline.hit_boxes}
+        self.assertLess(rects[first.id].bottom(), rects[second.id].top())
+
+        def x_at(frame):
+            return round(timeline.x_for(self.index.source.seconds(self.index.boundary(frame))))
+
+        for interval in (first, second):
+            y = round(rects[interval.id].center().y())
+            QTest.mouseClick(timeline, Qt.MouseButton.LeftButton, pos=QPoint(x_at(3), y))
+            self.assertEqual(self.dialog.edit_id, interval.id)
+            self.app.processEvents()
+        y = round(rects[second.id].center().y())
+        QTest.mousePress(timeline, Qt.MouseButton.LeftButton, pos=QPoint(x_at(6) - 1, y))
+        QTest.mouseRelease(timeline, Qt.MouseButton.LeftButton, pos=QPoint(x_at(5), y))
+        saved = load_document(self.root, self.index.source.id)
+        self.assertEqual(saved.intervals[0], first)
+        self.assertEqual(saved.intervals[1].id, second.id)
+        self.assertEqual(saved.intervals[1].end_frame_exclusive, 5)
+        self.dialog._undo()
+        self.assertEqual(self.dialog.document.intervals, [first, second])
+        self.assertFalse(self.warning.called, self.warning.call_args_list)
+
+    def test_zoomed_viewport_edges_never_resize_a_bout_that_extends_past_them(self):
+        self.add_interval(0, 5)
+        original = self.dialog.document.intervals[0]
+        self.dialog.show()
+        self.dialog.zoom.setCurrentIndex(1)
+        timeline = self.dialog.timeline
+        for edge in ("left", "right"):
+            self.dialog.seek(3)
+            self.app.processEvents()
+            rect, _ = timeline.hit_boxes[0]
+            y = round(rect.center().y())
+            x = round(rect.left()) + 1 if edge == "left" else round(rect.right()) - 1
+            QTest.mousePress(timeline, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+            self.assertIsNone(timeline.drag)
+            QTest.mouseRelease(
+                timeline, Qt.MouseButton.LeftButton, pos=QPoint(round(rect.center().x()), y)
+            )
+            self.assertEqual(self.dialog.edit_id, original.id)
+            self.assertEqual(load_document(self.root, self.index.source.id).intervals, [original])
 
     def test_async_open_and_close_during_indexing_release_worker(self):
         self.dialog.open_video(str(self.path))

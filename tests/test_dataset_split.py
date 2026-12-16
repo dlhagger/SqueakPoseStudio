@@ -65,6 +65,15 @@ class GroupedSplitTests(unittest.TestCase):
             plan_grouped_train_val_split(images, 0.8, seed=2),
         )
 
+    def test_single_video_keeps_repeated_exports_of_one_frame_together(self):
+        originals = _frames("mouse_abcd", range(10))
+        copies = [originals[1], "mouse_abcd_f000001_1.png", "mouse_abcd_f000001_2.png"]
+        for seed in range(10):
+            train, val = plan_grouped_train_val_split(originals + copies, 0.8, seed=seed)
+            self.assertTrue(train and val)
+            self.assertTrue(set(copies) <= set(train) or set(copies) <= set(val))
+            self.assertEqual(plan_grouped_train_val_split(copies, 0.8, seed=seed), (copies, []))
+
     def test_adding_images_does_not_move_existing_assignments(self):
         images = self._many_videos()
         train, val = plan_grouped_train_val_split(images, 0.8, seed=42)

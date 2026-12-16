@@ -104,15 +104,24 @@ def _normalized_track_ids(frame: pd.DataFrame) -> pd.Series:
     return values.mask(invalid, pd.NA)
 
 
-def _expected_animal_count(*frames: pd.DataFrame) -> int:
+def _expected_animal_count(*frames: pd.DataFrame, subject_class: str = "") -> int:
     values: list[int] = []
     for frame in frames:
+        if subject_class:
+            # A recorded count belongs to the inference subject. Older single-class
+            # CSVs can identify that subject through class_name alone.
+            subjects = frame.get("subject_class", pd.Series(dtype=str)).dropna()
+            names = set(subjects) - {""}
+            if not names:
+                names = set(frame.get("class_name", pd.Series(dtype=str)).dropna()) - {""}
+            if names != {subject_class}:
+                continue
         for column in EXPECTED_ANIMAL_COLUMNS:
             if column not in frame.columns:
                 continue
             parsed = _numeric(frame[column]).dropna()
             values.extend(int(value) for value in parsed if value >= 1)
-    return max(values, default=1)
+    return max(values, default=0)
 
 
 def _pose_candidates(raw: pd.DataFrame) -> pd.DataFrame:
@@ -608,23 +617,29 @@ def build_unified_frame_table(
 ) -> pd.DataFrame:
     """Construct an identity-aware frame table from pose and mask detections."""
     count = _frame_count(pose_raw, segmentation_raw, video_path)
+    expected_animals = _expected_animal_count(
+        pose_raw, segmentation_raw, subject_class=config.subject_class
+    )
     pose_raw = select_pose_columns(pose_raw, config.pose_columns_by_class.get(config.subject_class))
     if config.subject_class:
         pose_raw = select_subject_rows(pose_raw, config.subject_class)
         segmentation_raw = select_subject_rows(segmentation_raw, config.subject_class)
         pose_raw["subject_class"] = config.subject_class
         segmentation_raw["subject_class"] = config.subject_class
-        for selected in (pose_raw, segmentation_raw):
-            if not selected.empty and "track_id" in selected:
-                frame_column = "frame_index" if "frame_index" in selected else "frame"
-                selected["expected_animal_count"] = max(
-                    1, int(selected.groupby(frame_column)["track_id"].nunique().max())
-                )
     pose_candidates = _pose_candidates(pose_raw)
     segmentation_candidates = _segmentation_candidates(segmentation_raw, scale)
     if count <= 0:
         raise AnalysisError("Neither inference CSV contains a usable video frame index.")
-    expected_animals = _expected_animal_count(pose_raw, segmentation_raw)
+    if config.subject_class and not expected_animals:
+        for layer, track in (
+            (pose_candidates, "pose_track_id"),
+            (segmentation_candidates, "segmentation_track_id"),
+        ):
+            if not layer.empty:
+                expected_animals = max(
+                    expected_animals, int(layer.groupby("frame_index")[track].nunique().max())
+                )
+    expected_animals = max(1, expected_animals)
     pose_tracked = pose_candidates["pose_track_id"].notna().any()
     segmentation_tracked = segmentation_candidates["segmentation_track_id"].notna().any()
     tracking_status = "tracked" if pose_tracked or segmentation_tracked else "legacy_untracked"

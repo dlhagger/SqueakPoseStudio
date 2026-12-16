@@ -640,10 +640,14 @@ def _compute_pose_segment_features(
     return detections
 
 
-def summarize_features(df: pd.DataFrame, fps: float, mm_per_pixel: float) -> dict[str, Any]:
-    duration_s = (
-        float(df["time_seconds"].max()) if "time_seconds" in df.columns and len(df) else 0.0
-    )
+def summarize_features(
+    df: pd.DataFrame, fps: float, mm_per_pixel: float, *, source_frames: pd.DataFrame | None = None
+) -> dict[str, Any]:
+    timing = df if source_frames is None else source_frames
+    times = pd.to_numeric(timing["frame_index"], errors="coerce") / fps
+    if "time_seconds" in timing:
+        times = pd.to_numeric(timing["time_seconds"], errors="coerce").fillna(times)
+    duration_s = float(times.max()) if times.notna().any() else 0.0
     total_distance_mm = (
         float(df["distance_mm"].sum(skipna=True)) if "distance_mm" in df.columns else 0.0
     )
@@ -2104,6 +2108,7 @@ def run_behavior_clustering(
     )
     paths: list[str] = []
     if not plot_df.empty:
+        output_dir.mkdir(parents=True, exist_ok=True)
         fig, ax = plt.subplots(figsize=(8, 8))
         sns.scatterplot(
             data=plot_df,
@@ -2220,12 +2225,11 @@ def _run_analysis_workflow_unpublished(
 
     from squeakpose.services.analysis_subjects import select_subject_rows
 
-    raw = select_subject_rows(raw, config.subject_class)
-    raw = select_pose_columns(raw, config.pose_columns_by_class.get(config.subject_class))
     _require_columns(raw, ["frame_index", "bbox_center_x", "bbox_center_y"])
-
     video_path = config.video_path.strip() or _first_existing_video_path(raw)
     fps = _infer_fps(raw, video_path, config.fps)
+    raw = select_subject_rows(raw, config.subject_class)
+    raw = select_pose_columns(raw, config.pose_columns_by_class.get(config.subject_class))
     scale = _mm_per_pixel(config)
 
     _progress(progress_callback, 2, total_steps, "Smoothing detection centers")
@@ -2237,7 +2241,7 @@ def _run_analysis_workflow_unpublished(
         features = assign_roi_labels(features, rois)
     else:
         _progress(progress_callback, 4, total_steps, "No ROI annotations selected")
-    summary = summarize_features(features, fps, scale)
+    summary = summarize_features(features, fps, scale, source_frames=raw)
     summary["layer_id"] = LAYER_KEYPOINTS
     summary["motion_gap_policy"] = "No motion across missing frames or track changes."
     summary["tracks"] = [
@@ -2439,7 +2443,7 @@ def run_all_class_analysis(
             "classes": classes,
             "frames": int(combined["frame_index"].nunique()),
             "analysis_rows": int(len(combined)),
-            "duration_s": first.get("duration_s"),
+            "duration_s": max(item["duration_s"] for item in summaries.values()),
             "mm_per_pixel": first.get("mm_per_pixel"),
             "roi_count": len(config.rois),
             "rois": config.rois,

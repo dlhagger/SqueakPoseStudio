@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "squeakpose-mpl"))
@@ -143,9 +144,17 @@ def _save_widget(widget, output_path: Path, app: QApplication) -> None:
 
 
 def render_screenshots(output_dir: Path) -> list[Path]:
+    with tempfile.TemporaryDirectory(prefix="squeakpose-ui-project-") as temp_dir:
+        project_dir = Path(temp_dir)
+        with patch.dict(
+            os.environ, {"SQUEAKPOSE_OPENAI_CONFIG_DIR": str(project_dir / "test-profile")}
+        ):
+            return _render_project_screenshots(output_dir, project_dir)
+
+
+def _render_project_screenshots(output_dir: Path, project_dir: Path) -> list[Path]:
     app = _ensure_app()
     output_dir.mkdir(parents=True, exist_ok=True)
-    project_dir = Path(tempfile.mkdtemp(prefix="squeakpose-ui-project-"))
     paths = _build_demo_project(project_dir)
     logo_path = Path(__file__).resolve().parents[1] / "squeakpose_studio_logo.png"
 

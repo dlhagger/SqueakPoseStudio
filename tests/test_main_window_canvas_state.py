@@ -566,6 +566,69 @@ class MainWindowRegressionTests(unittest.TestCase):
                 )
                 self.assertEqual(self.warning.call_args.args[1], "File write error")
 
+    def test_class_manager_keeps_pose_draft_until_changed_schema_is_confirmed(self):
+        with TemporaryDirectory() as tmp:
+            stack, window, paths = self._open_window(Path(tmp))
+            with stack:
+                self._complete_pose(window)
+                with patch("squeakpose.ui.main_window.ClassManagerDialog") as factory:
+                    dialog = factory.return_value
+                    dialog.exec.return_value = qt_widgets.QDialog.DialogCode.Accepted
+                    dialog.get_results.return_value = (
+                        ["mouse"],
+                        ["nose", "tail"],
+                        {"mouse": ["nose", "tail"]},
+                    )
+                    window.open_class_manager()
+                    self.assertTrue(window.pose_edit_state.is_complete)
+                    dialog.get_results.return_value = (
+                        ["mouse", "rat"],
+                        ["nose", "tail"],
+                        {"mouse": ["nose", "tail"], "rat": ["nose"]},
+                    )
+                    with patch.object(
+                        qt_widgets.QMessageBox,
+                        "question",
+                        return_value=qt_widgets.QMessageBox.StandardButton.Cancel,
+                    ):
+                        window.open_class_manager()
+                    self.assertTrue(window.pose_edit_state.is_complete)
+                    self.assertEqual(Path(paths["classes_file"]).read_text(), "mouse\n")
+                    with patch.object(
+                        qt_widgets.QMessageBox,
+                        "question",
+                        return_value=qt_widgets.QMessageBox.StandardButton.Discard,
+                    ):
+                        window.open_class_manager()
+                    self.assertEqual(window.classes, ["mouse", "rat"])
+                    self.assertIsNone(window.pose_edit_state.box)
+
+    def test_class_manager_preserves_pending_segmentation_edits(self):
+        with TemporaryDirectory() as tmp:
+            stack, window, paths = self._open_window(Path(tmp))
+            with stack:
+                window._switch_layer(layers.LAYER_SEGMENTATION)
+                self._accept_segmentation(window)
+                with patch.object(
+                    qt_widgets.QInputDialog, "getMultiLineText", return_value=("body", True)
+                ):
+                    window._open_seg_class_manager()
+                with (
+                    patch.object(
+                        qt_widgets.QInputDialog,
+                        "getMultiLineText",
+                        return_value=("body\nextra", True),
+                    ),
+                    patch.object(
+                        qt_widgets.QMessageBox,
+                        "question",
+                        return_value=qt_widgets.QMessageBox.StandardButton.Cancel,
+                    ),
+                ):
+                    window._open_seg_class_manager()
+                self.assertEqual(len(window.annotation_cache.all_entries()), 1)
+                self.assertEqual(Path(paths["classes_seg_file"]).read_text(), "body\n")
+
     # Item 9 -------------------------------------------------------------------------
 
     def test_removing_every_annotation_offers_to_delete_the_saved_label(self):

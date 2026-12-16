@@ -669,10 +669,13 @@ split a selected interval at the current frame. **Undo** and **Redo** save their
 changes as well. Unapplied editor changes are drafts, and closing or replacing
 them asks before discarding them.
 
-Annotations are exclusive per animal. Overlapping labels are rejected rather than
-silently trimmed. Mark the start and end of your target behaviors; gaps remain
-**unlabeled** and are not automatically treated as negative training examples.
-Previously saved Other or Unscorable intervals remain available for review and editing.
+Different behaviors can overlap for the same animal. For example, save **Rearing**
+on frames 100–150, then add **Turning** on frames 120–130. Each behavior has its
+own timeline row. Click a row's colored interval to edit that bout independently.
+Bouts of the same behavior can meet at a frame boundary. Each frame can belong to
+only one bout of that behavior per animal. Legacy **Other** and **Unscorable**
+intervals remain exclusive for that animal. Gaps remain **unlabeled** and carry
+no automatic negative training label.
 Animal names are assigned manually and do not
 establish a relationship with inference track IDs. Saved keypoint and segmentation
 inference can be displayed over the source video; behavior prediction is not part
@@ -724,9 +727,11 @@ Exports include unscorable intervals explicitly; filter `kind == "behavior"`
 before treating rows as behavior targets. An empty CSV still includes its header.
 The MVP exports annotations; external annotation import is not yet supported.
 
-The version 2 JSON contract is (version 1 files remain readable):
+JSON and CSV use annotation format version 3 when two behaviors overlap for
+the same animal. Other recordings export as version 2 for compatibility.
+Version 1 annotations remain readable.
 
-- `format`: `squeakpose.behavior_annotations`; `schema_version`: `2`.
+- `format` identifies `squeakpose.behavior_annotations`. The `schema_version` field records the version.
 - `video`: ID and `identity_method`, source filename/path, frame count,
   source time-base numerator/denominator, first PTS, source endpoint,
   and the method used to determine the endpoint.

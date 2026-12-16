@@ -9,7 +9,6 @@ import os
 from dataclasses import asdict, replace
 
 from squeakpose.annotation.behavior import (
-    SCHEMA_VERSION,
     Behavior,
     BehaviorDocument,
     VideoSource,
@@ -190,10 +189,10 @@ def load_document(project_root: str, video_id: str) -> BehaviorDocument | None:
 
 def export_document(document: BehaviorDocument, destination: str, *, csv_format: bool) -> None:
     """JSON is the full record; CSV contains intervals, definitions, and exact timing."""
-    document.validate()
     if not csv_format:
         atomic_write_text(destination, json.dumps(document.to_dict(), indent=2, ensure_ascii=False))
         return
+    schema_version = document.validated_schema_version()
     out = io.StringIO(newline="")
     fields = (
         "schema_version",
@@ -232,7 +231,7 @@ def export_document(document: BehaviorDocument, destination: str, *, csv_format:
                 zip(
                     fields,
                     (
-                        SCHEMA_VERSION,
+                        schema_version,
                         v.id,
                         v.filename,
                         i.subject_id,

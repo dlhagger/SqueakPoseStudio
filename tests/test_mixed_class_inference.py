@@ -76,6 +76,25 @@ class MixedClassInferenceTests(unittest.TestCase):
             detections_csv="", output_dir="unused", smooth=False, make_plots=False, **kwargs
         )
 
+    def test_all_class_duration_includes_later_classes_and_final_empty_frames(self):
+        from analysis_ops import run_analysis_workflow
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "pose.csv")
+            rows = [
+                dict(_pose_row(0, 0, 1, 0), class_name="A"),
+                dict(_pose_row(100, 0, 2, 4), class_name="B"),
+            ]
+            for last_frame in (100, 120):
+                if last_frame == 120:
+                    rows.append(dict(_pose_row(120, -1, None, 0), class_name=""))
+                pd.DataFrame(rows).to_csv(path, index=False)
+                config = self.config(subject_class="*", fps=10)
+                config.detections_csv = str(path)
+                config.output_dir = str(Path(tmp, "analysis"))
+                result = run_analysis_workflow(config)
+                self.assertEqual(result["summary"]["duration_s"], last_frame / 10)
+
     def test_subject_selection_is_optional_for_inference(self):
         self.assertEqual(resolve_subject_class(["mouse"]), "mouse")
         self.assertEqual(resolve_subject_class(["mouse", "object"], "mouse"), "mouse")

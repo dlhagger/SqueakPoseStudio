@@ -339,6 +339,21 @@ class UnifiedTrackingAnalysisTests(unittest.TestCase):
         self.assertEqual(set(table["segmentation_class_name"]), {"mouse"})
         self.assertEqual(table["extra_segmentation_tracks"].max(), 0)
 
+    def test_selected_subject_keeps_two_animals_seen_at_different_times(self):
+        samples = [(0, 11, 0), (1, 11, 1), (2, 22, 100), (3, 22, 101)]
+        pose = pd.DataFrame([_pose_row(f, 0, track, x) for f, track, x in samples])
+        seg = pd.DataFrame([_segmentation_row(f, 0, track + 20, x) for f, track, x in samples])
+        config = self._config()
+        config.subject_class = "mouse"
+        for recorded_subject in (False, True):
+            if recorded_subject:
+                pose["subject_class"] = seg["subject_class"] = "mouse"
+            with self.subTest(recorded_subject=recorded_subject):
+                table = build_unified_frame_table(pose, seg, config, video_path="", fps=10, scale=1)
+                self.assertEqual(table.animal_id.nunique(), 2)
+                self.assertEqual(table.expected_animal_count.unique().tolist(), [2])
+                self.assertEqual(table.distance_mm.max(), 1.0)
+
     def test_prediction_qc_flags_extra_detections_without_discarding_primary_track(self):
         pose = pd.DataFrame(
             [

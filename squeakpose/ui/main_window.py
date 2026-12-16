@@ -4732,7 +4732,7 @@ class LabelingApp(QMainWindow):
         controller.state = self.seg_edit_state
         return controller
 
-    def _has_unsaved_pose_for_transfer(self, label: Path) -> bool:
+    def _has_unsaved_pose(self, label: Path) -> bool:
         """Include partial canvas edits and parked instances, ignoring transient instance IDs."""
         current = PoseAnnotationDocument(self.annotation_cache.snapshot())
         for cid in range(len(self.classes)):
@@ -4763,7 +4763,7 @@ class LabelingApp(QMainWindow):
         if (
             self._is_keypoints_layer()
             and frame.image.name == os.path.basename(self.current_image_path or "")
-            and self._has_unsaved_pose_for_transfer(frame.pose)
+            and self._has_unsaved_pose(frame.pose)
         ):
             raise ValueError("Save the current keypoint edits before transferring this image.")
         image = load_oriented_pixmap(str(frame.image))
@@ -6931,6 +6931,38 @@ class LabelingApp(QMainWindow):
             self._refresh_sam_controls()
             self.update_status_bar(f"Mask brush radius: {radius}px")
 
+    def _confirm_schema_reload(self) -> bool:
+        if not self.current_image_path:
+            return True
+        label = Path(image_label_path(self.label_dir, os.path.basename(self.current_image_path)))
+        if self._is_seg_workflow():
+            saved = SegmentationAnnotationDocument(self._load_seg_annotations_from_file(str(label)))
+
+            def polygons(document):
+                return sorted(
+                    self._segmentation_entry_to_line(entry) for entry in document.all_entries()
+                )
+
+            dirty = (
+                self.seg_prompt_points
+                or self.seg_preview_points
+                or self.seg_brush_active
+                or (polygons(self.annotation_cache) != polygons(saved))
+            )
+        else:
+            dirty = self._has_unsaved_pose(label)
+        if not dirty:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Unsaved annotations",
+            "Applying these class changes will discard the edits on this image. "
+            "Cancel to keep editing or save them first.",
+            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Discard
+
     def _apply_class_manager_results(
         self, classes: list[str], keypoints: list[str], kp_map: dict[str, list[str]]
     ) -> bool:
@@ -6972,6 +7004,12 @@ class LabelingApp(QMainWindow):
                     canonical.append(name)
             normalized_map[class_name] = cls_keypoints
 
+        if (classes_clean, canonical, normalized_map) == (
+            self.classes,
+            self.kp_names,
+            self.class_keypoints,
+        ):
+            return True
         if self._schema_is_locked():
             allowed, reason = self._validate_locked_schema_changes(classes_clean, normalized_map)
             if not allowed:
@@ -6982,6 +7020,8 @@ class LabelingApp(QMainWindow):
                 )
                 return False
 
+        if not self._confirm_schema_reload():
+            return False
         try:
             atomic_write_text_files(
                 {
@@ -7072,6 +7112,8 @@ class LabelingApp(QMainWindow):
                 "Segmentation class names must be unique.\n\nDuplicates: " + ", ".join(dupes),
             )
             return
+        if classes_clean == self.seg_classes:
+            return
         if self._schema_is_locked():
             existing_classes = self.seg_classes[:]
             if len(classes_clean) < len(existing_classes):
@@ -7093,7 +7135,9 @@ class LabelingApp(QMainWindow):
                 return
         # Commit the new schema only after classes_seg.txt is written, so the
         # in-memory class list never disagrees with the file labels are indexed by.
-        if not self._write_list_file(self.seg_class_file, classes_clean):
+        if not self._confirm_schema_reload() or not self._write_list_file(
+            self.seg_class_file, classes_clean
+        ):
             return
         self.seg_classes = classes_clean[:]
         self.classes = self.seg_classes[:]

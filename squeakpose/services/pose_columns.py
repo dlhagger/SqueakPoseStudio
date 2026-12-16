@@ -7,6 +7,15 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 
 
+def keypoint_count_mismatch(count: int, names: Sequence[str]) -> str:
+    if count == len(names):
+        return ""
+    return (
+        f"The prediction model outputs {count} keypoints, but this project defines "
+        f"{len(names)} ({', '.join(names)}). Select a model trained on this project's keypoint schema."
+    )
+
+
 def keypoint_column_key(name: str, idx: int) -> str:
     safe = re.sub(r"[^0-9a-zA-Z_]+", "_", (name or f"kp{idx}").strip().lower())
     return safe.strip("_") or f"kp{idx}"

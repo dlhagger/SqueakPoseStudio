@@ -16,6 +16,7 @@ from squeakpose.project.layers import (
     layer_worker_mode,
     normalize_layer_id,
 )
+from squeakpose.services.pose_columns import keypoint_count_mismatch
 from squeakpose.services.prediction_serialization import project_prediction_classes
 
 
@@ -492,16 +493,12 @@ def _require_matching_keypoint_count(
     Keypoints are matched by position, so a model trained on another schema would
     silently attach its points to the wrong names.
     """
-    expected = len(keypoint_names)
     for raw in raw_keypoint_lists:
         if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)) or not raw:
             continue
-        if len(raw) != expected:
-            raise PredictionValidationError(
-                f"The prediction model outputs {len(raw)} keypoints, but this project defines "
-                f"{expected} ({', '.join(keypoint_names)}). Select a model trained on this "
-                "project's keypoint schema."
-            )
+        mismatch = keypoint_count_mismatch(len(raw), keypoint_names)
+        if mismatch:
+            raise PredictionValidationError(mismatch)
 
 
 def _best_detections_by_class(

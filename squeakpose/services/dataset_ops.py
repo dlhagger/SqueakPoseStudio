@@ -188,12 +188,10 @@ def plan_grouped_train_val_split(
     """Split images into train/val so frames of one video stay on one side.
 
     Each group (see :func:`_split_group_and_frame`) goes to val when a stable hash of
-    ``f"{seed}:{group}"`` falls below ``1 - train_ratio``. The decision for a group does
-    not depend on which other images exist, so adding images never moves existing
-    groups. With two or more images both sides are non-empty: when hashing puts every
-    group on one side, the group whose hash is closest to the other side is moved; when
-    there is only one group, its frames are cut into contiguous frame-index blocks that
-    are assigned the same way, keeping val frames temporally apart from train frames.
+    ``f"{seed}:{group}"`` falls below ``1 - train_ratio``. If all groups land on one
+    side, the group closest to the threshold moves to the other side. For a single
+    source video, hash contiguous blocks of frame indices and keep every copy of a
+    frame in its block. A single distinct frame and all its copies go into training.
     Both returned lists are sorted.
     """
 
@@ -220,12 +218,17 @@ def plan_grouped_train_val_split(
 
     # Single group: fall back to contiguous frame-index blocks.
     group, members = next(iter(groups.items()))
-    ordered = sorted(members, key=lambda member: (member[0] is None, member[0] or 0, member[1]))
+    frames: dict[Optional[int], list[str]] = {}
+    for frame_index, name in members:
+        frames.setdefault(frame_index, []).append(name)
+    if len(frames) == 1:
+        return items, []
+    ordered = sorted(frames, key=lambda frame: (frame is None, frame or 0))
     block_count = min(_SPLIT_FALLBACK_BLOCKS, len(ordered))
     blocks: dict[str, list[str]] = {}
-    for position, (_, name) in enumerate(ordered):
+    for position, frame_index in enumerate(ordered):
         block = position * block_count // len(ordered)
-        blocks.setdefault(f"{group}#block{block}", []).append(name)
+        blocks.setdefault(f"{group}#block{block}", []).extend(frames[frame_index])
     val_blocks, _ = _assign_units_to_val(list(blocks), val_fraction, seed=seed)
     train = [name for key, names in blocks.items() if key not in val_blocks for name in names]
     val = [name for key, names in blocks.items() if key in val_blocks for name in names]

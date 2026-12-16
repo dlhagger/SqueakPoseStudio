@@ -16,7 +16,7 @@ from squeakpose.core import InferenceCsvWriter, build_segmentation_inference_row
 from squeakpose.depth_ops import colorize_depth_map, depth_array_from_result, depth_map_summary
 from squeakpose.services.class_tracking import install_class_isolated_tracking
 from squeakpose.services.pose_columns import keypoint_column_key as keypoint_column_key
-from squeakpose.services.pose_columns import keypoint_column_keys
+from squeakpose.services.pose_columns import keypoint_column_keys, keypoint_count_mismatch
 from squeakpose.services.tracking import resolve_subject_class
 
 ProgressCallback = Callable[[int, int, str], None]
@@ -433,6 +433,17 @@ def pose_inference_rows_from_result(
         classes=classes,
     )
 
+    keypoints = getattr(result, "keypoints", None)
+    data = getattr(keypoints, "data", None)
+    kp_abs = _to_list(data)
+    # Empty Ultralytics tensors still carry the model's landmark count.
+    shape: Sequence[int] = getattr(data, "shape", ())
+    counts = (shape[1],) if len(shape) == 3 else (len(points) for points in kp_abs)
+    for count in counts:
+        mismatch = keypoint_count_mismatch(count, kp_names)
+        if mismatch:
+            raise ValueError(mismatch)
+
     if detections == 0:
         return [
             _blank_pose_row(
@@ -455,11 +466,7 @@ def pose_inference_rows_from_result(
     confs = _to_list(getattr(boxes, "conf", None)) or [None] * detections
     cls_list = _to_list(getattr(boxes, "cls", None)) or [0] * detections
 
-    kp_abs: list = []
-    kp_norm: list = []
-    if hasattr(result, "keypoints") and result.keypoints is not None:
-        kp_abs = _to_list(getattr(result.keypoints, "data", None))
-        kp_norm = _to_list(getattr(result.keypoints, "xyn", None))
+    kp_norm = _to_list(getattr(keypoints, "xyn", None))
 
     mask_data = _to_list(getattr(getattr(result, "masks", None), "data", None))
     mask_segments = getattr(getattr(result, "masks", None), "xy", []) or []
@@ -686,6 +693,11 @@ def run_pose_video_inference(
     csv_handle = None
     cap = None
     try:
+        shape = getattr(getattr(model, "model", None), "kpt_shape", None)
+        if shape is not None:
+            mismatch = keypoint_count_mismatch(int(shape[0]), kp_names)
+            if mismatch:
+                raise ValueError(mismatch)
         csv_handle = open(csv_path, "w", newline="", encoding="utf-8")
         fieldnames = pose_inference_fieldnames(kp_names)
         writer = csv.DictWriter(csv_handle, fieldnames=fieldnames)

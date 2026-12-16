@@ -167,12 +167,15 @@ class BehaviorTimeline(QWidget):
     seek_requested = pyqtSignal(object)
     selected = pyqtSignal(str)
     resized = pyqtSignal(str, object, object)
+    LABEL_WIDTH = 132
+    TRACK_TOP = 32
+    ROW_HEIGHT = 30
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(125)
+        self.setFixedHeight(self.TRACK_TOP + self.ROW_HEIGHT + 24)
         self.setMouseTracking(True)
-        self.document = None
+        self.lanes = []
         self.index = None
         self.subject_id = ""
         self.current = 0
@@ -183,6 +186,20 @@ class BehaviorTimeline(QWidget):
         self.setToolTip(
             "Click to seek or select a label. Drag either edge of a label to adjust it. Use zoom for short bouts."
         )
+
+    def set_intervals(self, subject_id, behaviors, intervals):
+        self.subject_id = subject_id
+        by_behavior = {}
+        for interval in intervals:
+            by_behavior.setdefault(interval.behavior_id, []).append(interval)
+        self.lanes = [
+            (b.name, b.color, by_behavior[b.id]) for b in behaviors if b.id in by_behavior
+        ]
+        if None in by_behavior:
+            self.lanes.append(("Unscorable", "#7c8795", by_behavior[None]))
+        self.setFixedHeight(self.TRACK_TOP + max(1, len(self.lanes)) * self.ROW_HEIGHT + 24)
+        self.hit_boxes = []
+        self.update()
 
     def span(self):
         if self.drag:
@@ -197,11 +214,13 @@ class BehaviorTimeline(QWidget):
 
     def x_for(self, seconds):
         start, end = self.span()
-        return 12 + (seconds - start) / max(1e-9, end - start) * max(1, self.width() - 24)
+        width = max(1, self.width() - self.LABEL_WIDTH - 12)
+        return self.LABEL_WIDTH + (seconds - start) / max(1e-9, end - start) * width
 
     def frame_for(self, x, *, boundary=False):
         start, end = self.span()
-        seconds = start + (x - 12) / max(1, self.width() - 24) * (end - start)
+        width = max(1, self.width() - self.LABEL_WIDTH - 12)
+        seconds = start + (x - self.LABEL_WIDTH) / width * (end - start)
         v = self.index.source
         pts = v.first_pts + seconds * v.time_base_den / v.time_base_num
         if not self.index.pts:
@@ -220,7 +239,7 @@ class BehaviorTimeline(QWidget):
         painter.fillRect(self.rect(), QColor("#161c24"))
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.hit_boxes = []
-        if not self.document or not self.index:
+        if not self.index:
             painter.setPen(QColor("#b9c5d4"))
             painter.drawText(
                 self.rect(), Qt.AlignmentFlag.AlignCenter, "Open a video to begin labeling"
@@ -228,32 +247,31 @@ class BehaviorTimeline(QWidget):
             return
         v = self.index.source
         start, end = self.span()
-        painter.fillRect(QRectF(12, 35, self.width() - 24, 45), QColor("#303844"))
-        behaviors = {b.id: b for b in self.document.behaviors}
-        for interval in self.document.intervals:
-            if interval.subject_id != self.subject_id:
-                continue
-            left, right = v.seconds(interval.start_pts), v.seconds(interval.end_pts)
-            if right < start or left > end:
-                continue
-            x1, x2 = self.x_for(max(start, left)), self.x_for(min(end, right))
-            rect = QRectF(x1, 35, max(2, x2 - x1), 45)
-            behavior = behaviors.get(interval.behavior_id)
-            painter.fillRect(rect, QColor(behavior.color if behavior else "#7c8795"))
-            painter.setPen(QColor("#101820"))
-            if rect.width() > 50:
-                painter.save()
-                painter.setClipRect(rect)
-                painter.drawText(
-                    rect.adjusted(6, 0, -3, 0),
-                    Qt.AlignmentFlag.AlignVCenter,
-                    behavior.name if behavior else "Unscorable",
-                )
-                painter.restore()
-            if interval.id == self.selected_id:
-                painter.setPen(QPen(QColor("#ffffff"), 2))
-                painter.drawRect(rect.adjusted(1, 1, -1, -1))
-            self.hit_boxes.append((rect, interval))
+        width = self.width() - self.LABEL_WIDTH - 12
+        for row, (name, color, intervals) in enumerate(self.lanes or [("", "#7c8795", [])]):
+            y = self.TRACK_TOP + row * self.ROW_HEIGHT
+            track = QRectF(self.LABEL_WIDTH, y, width, self.ROW_HEIGHT - 3)
+            painter.fillRect(track, QColor("#303844"))
+            painter.setPen(QColor("#e2e8f0"))
+            text = self.fontMetrics().elidedText(
+                name, Qt.TextElideMode.ElideRight, self.LABEL_WIDTH - 20
+            )
+            painter.drawText(
+                QRectF(8, y, self.LABEL_WIDTH - 16, track.height()),
+                Qt.AlignmentFlag.AlignVCenter,
+                text,
+            )
+            for interval in intervals:
+                left, right = v.seconds(interval.start_pts), v.seconds(interval.end_pts)
+                if right <= start or left >= end:
+                    continue
+                x1, x2 = self.x_for(max(start, left)), self.x_for(min(end, right))
+                rect = QRectF(x1, y, max(2, x2 - x1), track.height()).intersected(track)
+                painter.fillRect(rect, QColor(color))
+                if interval.id == self.selected_id:
+                    painter.setPen(QPen(QColor("#ffffff"), 2))
+                    painter.drawRect(rect.adjusted(1, 1, -1, -1))
+                self.hit_boxes.append((rect, interval))
         painter.setPen(QColor("#b9c5d4"))
         for fraction in (0, 0.25, 0.5, 0.75, 1):
             secs = start + fraction * (end - start)
@@ -265,25 +283,38 @@ class BehaviorTimeline(QWidget):
             )
         painter.drawText(
             12,
-            106,
-            "Gray gaps: unlabeled  •  Labels are per animal",
+            self.height() - 6,
+            "Gray gaps are unlabeled for that behavior.",
         )
         painter.setPen(QPen(QColor("#f8fafc"), 2))
         x = self.x_for(v.seconds(self.index.position_pts(self.current)))
-        painter.drawLine(int(x), 30, int(x), 86)
+        painter.drawLine(int(x), self.TRACK_TOP - 3, int(x), self.height() - 24)
+
+    def _resize_edge(self, interval, x):
+        start, end = self.span()
+        left = self.index.source.seconds(interval.start_pts)
+        right = self.index.source.seconds(interval.end_pts)
+        edges = []
+        if start <= left <= end:
+            edges.append((abs(x - self.x_for(left)), "start"))
+        if start <= right <= end:
+            edges.append((abs(x - self.x_for(right)), "end"))
+        distance, edge = min(edges, default=(float("inf"), None))
+        return edge if distance < 7 else None
 
     def mousePressEvent(self, event):
         if not self.index or event.button() != Qt.MouseButton.LeftButton:
             return
         x = event.position().x()
+        if x < self.LABEL_WIDTH:
+            return
         for rect, interval in reversed(self.hit_boxes):
             if rect.adjusted(-4, 0, 4, 0).contains(event.position()):
                 span = self.span()
+                edge = self._resize_edge(interval, x)
                 self.selected.emit(interval.id)
-                if abs(x - rect.left()) < 7:
-                    self.drag = (interval, "start", x, span)
-                elif abs(x - rect.right()) < 7:
-                    self.drag = (interval, "end", x, span)
+                if edge and self.selected_id == interval.id:
+                    self.drag = (interval, edge, x, span)
                 return
         self.seek_requested.emit(self.frame_for(x))
 
@@ -292,13 +323,9 @@ class BehaviorTimeline(QWidget):
             self.setCursor(Qt.CursorShape.SizeHorCursor)
         else:
             on_edge = any(
-                rect.top() <= event.position().y() <= rect.bottom()
-                and min(
-                    abs(event.position().x() - rect.left()),
-                    abs(event.position().x() - rect.right()),
-                )
-                < 7
-                for rect, _ in self.hit_boxes
+                rect.adjusted(-4, 0, 4, 0).contains(event.position())
+                and self._resize_edge(interval, event.position().x())
+                for rect, interval in self.hit_boxes
             )
             self.setCursor(
                 Qt.CursorShape.SizeHorCursor if on_edge else Qt.CursorShape.PointingHandCursor
@@ -567,7 +594,13 @@ class BehaviorLabelerDialog(QDialog):
         self.timeline.seek_requested.connect(self.seek)
         self.timeline.selected.connect(self._select_interval)
         self.timeline.resized.connect(self._resize_interval)
-        content_layout.addWidget(self.timeline)
+        self.timeline_scroll = QScrollArea()
+        self.timeline_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.timeline_scroll.setWidgetResizable(True)
+        self.timeline_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.timeline_scroll.setWidget(self.timeline)
+        self.timeline_scroll.setFixedHeight(self.timeline.height())
+        content_layout.addWidget(self.timeline_scroll)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
             ["Behavior", "Start", "End boundary", "Duration", "Frames", "Notes"]
@@ -1128,9 +1161,12 @@ class BehaviorLabelerDialog(QDialog):
         lookup = {b.id: b for b in self.document.behaviors}
         v = self.document.video
         selected = -1
-        for interval in sorted(self.document.intervals, key=lambda i: i.start_pts):
-            if interval.subject_id != self.subject.currentData():
-                continue
+        subject_id = self.subject.currentData()
+        intervals = sorted(
+            (i for i in self.document.intervals if i.subject_id == subject_id),
+            key=lambda i: i.start_pts,
+        )
+        for interval in intervals:
             row = self.table.rowCount()
             self.table.insertRow(row)
             b = lookup.get(interval.behavior_id)
@@ -1155,12 +1191,11 @@ class BehaviorLabelerDialog(QDialog):
         if selected >= 0:
             self.table.selectRow(selected)
         self.table.blockSignals(False)
-        self.timeline.document = self.document
         self.timeline.index = self.index
-        self.timeline.subject_id = self.subject.currentData()
         self.timeline.current = self.current
         self.timeline.selected_id = self.edit_id or ""
-        self.timeline.update()
+        self.timeline.set_intervals(subject_id, self.document.behaviors, intervals)
+        self.timeline_scroll.setFixedHeight(min(180, self.timeline.height()))
         self.undo_button.setEnabled(bool(self.history) and not self.job)
         self.redo_button.setEnabled(bool(self.future) and not self.job)
         self.delete_button.setEnabled(self.edit_id is not None)

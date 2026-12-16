@@ -61,7 +61,7 @@ class BehaviorLabelTests(unittest.TestCase):
         self.assertEqual(doc.intervals, [interval])
         self.assertEqual(len(doc.behaviors), 4)
 
-    def test_overlap_rejected_without_mutation_adjacent_and_other_animals_allowed(self):
+    def test_same_behavior_overlap_rejected_adjacent_and_other_animals_allowed(self):
         doc = sample_document()
         original = sample_interval(doc)
         doc.put(original)
@@ -81,6 +81,73 @@ class BehaviorLabelTests(unittest.TestCase):
         doc.subjects.append(Subject("second-animal", "Animal 2"))
         doc.put(replace(original, id="second", subject_id="second-animal"))
         self.assertEqual(len(doc.intervals), 3)
+
+    def test_overlapping_behaviors_roundtrip_and_export_as_independent_bouts(self):
+        doc = sample_document()
+        outer = sample_interval(doc, end_frame_exclusive=8, end_pts=2500)
+        inner = replace(
+            outer,
+            id="turn",
+            behavior_id=doc.behaviors[2].id,
+            start_frame=2,
+            end_frame_exclusive=4,
+            start_pts=2100,
+            end_pts=2250,
+            notes="turning",
+        )
+        doc.put(outer)
+        doc.put(inner)
+        with self.assertRaisesRegex(ValueError, "same behavior"):
+            doc.put(replace(outer, id="duplicate", start_frame=5, start_pts=2300))
+        self.assertEqual(doc.intervals, [outer, inner])
+        with TemporaryDirectory() as root:
+            save_document(root, doc)
+            self.assertEqual(load_document(root, doc.video.id), doc)
+            json_path = Path(root, "out.json")
+            export_document(doc, str(json_path), csv_format=False)
+            raw = json.loads(json_path.read_text())
+            self.assertEqual(raw["schema_version"], 3)
+            self.assertEqual(BehaviorDocument.from_dict(raw).intervals, [outer, inner])
+            raw["schema_version"] = 2
+            with self.assertRaisesRegex(ValueError, "version 3"):
+                BehaviorDocument.from_dict(raw)
+            csv_path = Path(root, "out.csv")
+            export_document(doc, str(csv_path), csv_format=True)
+            with csv_path.open(newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual(
+                [
+                    (
+                        row["annotation_id"],
+                        row["start_frame"],
+                        row["end_frame_exclusive"],
+                        row["schema_version"],
+                    )
+                    for row in rows
+                ],
+                [("first", "1", "8", "3"), ("turn", "2", "4", "3")],
+            )
+
+    def test_legacy_review_categories_block_overlaps_in_either_order(self):
+        doc = sample_document()
+        target = sample_interval(doc)
+        for kind, behavior_id in (("unscorable", None), ("behavior", doc.behaviors[0].id)):
+            review = replace(target, id="review", kind=kind, behavior_id=behavior_id)
+            for first, second in ((review, target), (target, review)):
+                with self.subTest(first=first, second=second):
+                    doc.intervals = [first]
+                    with self.assertRaisesRegex(ValueError, "Unscorable"):
+                        doc.put(second)
+                    self.assertEqual(doc.intervals, [first])
+
+    def test_timestamp_only_labels_support_overlap_and_reject_duplicate_bouts(self):
+        doc = sample_document()
+        first = sample_interval(doc, start_frame=None, end_frame_exclusive=None)
+        doc.put(first)
+        doc.put(replace(first, id="other-target", behavior_id=doc.behaviors[2].id))
+        self.assertEqual(BehaviorDocument.from_dict(doc.to_dict()), doc)
+        with self.assertRaisesRegex(ValueError, "same behavior"):
+            doc.put(replace(first, id="duplicate"))
 
     def test_single_frame_including_last_frame_and_reversed_boundaries(self):
         doc = sample_document()

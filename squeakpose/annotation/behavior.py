@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from uuid import uuid4
 
 FORMAT = "squeakpose.behavior_annotations"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 COLORS = ("#60a5fa", "#f59e0b", "#a78bfa", "#34d399", "#f472b6", "#22d3ee")
 
 
@@ -87,6 +87,26 @@ class Interval:
     end_time_method: str = "source_timestamp"
 
 
+def _validate_overlaps(ranges: list[tuple[int, int, str, str | None]]) -> bool:
+    """Check one time axis. A None label represents an exclusive review category."""
+    subject_ends: dict[str, int] = {}
+    label_ends: dict[tuple[str, str | None], int] = {}
+    has_overlap = False
+    for start, end, subject, label in sorted(ranges, key=lambda row: row[0]):
+        previous_end = subject_ends.get(subject, start)
+        if previous_end > start:
+            if label is None or label_ends.get((subject, None), start) > start:
+                raise ValueError(
+                    "Other and Unscorable intervals cannot overlap a label for this animal."
+                )
+            if label_ends.get((subject, label), start) > start:
+                raise ValueError("Intervals for the same behavior overlap for this animal.")
+            has_overlap = True
+        subject_ends[subject] = max(previous_end, end)
+        label_ends[subject, label] = end
+    return has_overlap
+
+
 @dataclass
 class BehaviorDocument:
     video: VideoSource
@@ -124,6 +144,10 @@ class BehaviorDocument:
         self.intervals = sorted(candidate.intervals, key=lambda i: (i.subject_id, i.start_pts))
 
     def validate(self) -> None:
+        self.validated_schema_version()
+
+    def validated_schema_version(self) -> int:
+        """Return the oldest current export format that can represent these labels."""
         v = self.video
         if not isinstance(v.id, str) or not re.fullmatch(r"[0-9a-f]{64}", v.id):
             raise ValueError("Invalid source video fingerprint.")
@@ -164,8 +188,13 @@ class BehaviorDocument:
             ):
                 raise ValueError("Behavior and subject names and IDs must be unique.")
         behavior_ids = {b.id for b in self.behaviors}
+        review_ids = {
+            b.id for b in self.behaviors if b.name.strip().casefold() in {"other", "unscorable"}
+        }
         subject_ids = {s.id for s in self.subjects}
         seen = set()
+        pts_ranges = []
+        frame_ranges = []
         for i in self.intervals:
             if not isinstance(i.id, str) or not i.id or i.id in seen:
                 raise ValueError("Annotation IDs must be unique and nonempty.")
@@ -204,25 +233,18 @@ class BehaviorDocument:
                 "estimated_from_previous_frame",
             ):
                 raise ValueError("Invalid annotation end-time method.")
-        for subject in subject_ids:
-            intervals = sorted(
-                (i for i in self.intervals if i.subject_id == subject), key=lambda i: i.start_pts
-            )
-            for left, right in zip(intervals, intervals[1:]):
-                if left.end_pts > right.start_pts or (
-                    left.end_frame_exclusive is not None
-                    and right.start_frame is not None
-                    and left.end_frame_exclusive > right.start_frame
-                ):
-                    raise ValueError(
-                        "Intervals overlap for this animal. Adjust or delete the existing label."
-                    )
+            label = None if i.behavior_id in review_ids else i.behavior_id
+            pts_ranges.append((i.start_pts, i.end_pts, i.subject_id, label))
+            if i.start_frame is not None and i.end_frame_exclusive is not None:
+                frame_ranges.append((i.start_frame, i.end_frame_exclusive, i.subject_id, label))
+        overlapping_pts = _validate_overlaps(pts_ranges)
+        overlapping_frames = _validate_overlaps(frame_ranges)
+        return SCHEMA_VERSION if overlapping_pts or overlapping_frames else 2
 
     def to_dict(self) -> dict:
-        self.validate()
         payload = {
             "format": FORMAT,
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": self.validated_schema_version(),
             "frame_convention": "zero_based_start_inclusive_end_exclusive",
             "time_convention": "source_presentation_time_relative_to_first_frame",
             "unannotated_time": "unreviewed",
@@ -236,7 +258,7 @@ class BehaviorDocument:
 
     @classmethod
     def from_dict(cls, data: dict) -> BehaviorDocument:
-        if data.get("format") != FORMAT or data.get("schema_version") not in (1, SCHEMA_VERSION):
+        if data.get("format") != FORMAT or data.get("schema_version") not in (1, 2, SCHEMA_VERSION):
             raise ValueError("Unsupported behavior annotation format or version.")
         if data.get("frame_convention") != "zero_based_start_inclusive_end_exclusive":
             raise ValueError("Unsupported annotation frame convention.")
@@ -260,8 +282,10 @@ class BehaviorDocument:
                 data.get("resume_frame", 0),
                 data.get("resume_pts"),
             )
-            result.validate()
-            for raw, expected in zip(data["intervals"], result.to_dict()["intervals"], strict=True):
+            checked = result.to_dict()
+            if checked["schema_version"] == 3 and data["schema_version"] < 3:
+                raise ValueError("Overlapping behaviors require annotation format version 3.")
+            for raw, expected in zip(data["intervals"], checked["intervals"], strict=True):
                 for name in ("start_time_s", "end_time_s", "duration_s"):
                     if name in raw and (
                         type(raw[name]) not in (int, float)
